@@ -11,11 +11,15 @@
  */
 
 const { Keypair, TransactionBuilder, Networks, Contract, xdr, rpc, Asset } = require("@stellar/stellar-sdk");
+const { postJobCall, acceptJobCall } = require("./lib/escrow-calls");
 
 // Configuration
 const RPC_URL = process.env.RPC_URL || "https://soroban-testnet.stellar.org";
 const NETWORK_PASSPHRASE = process.env.NETWORK_PASSPHRASE || Networks.TESTNET;
 const CONTRACT_ID = process.env.CONTRACT_ID;
+// Payment token for posted jobs; defaults to the native XLM asset contract.
+const TOKEN_ID = process.env.TOKEN_ID || Asset.native().contractId(NETWORK_PASSPHRASE);
+const JOB_AMOUNT = BigInt(process.env.JOB_AMOUNT || "10000000"); // 1 XLM in stroops
 const NUM_POSTINGS = 100;
 const NUM_FREELANCERS = 10; // For concurrent accept test
 
@@ -38,12 +42,12 @@ async function simulateConcurrentPostings(server, contract, clients) {
         networkPassphrase: NETWORK_PASSPHRASE,
       })
         .addOperation(
-          contract.call(
-            "post_job",
-            xdr.ScVal.scvString(`Concurrent Job ${i}`),
-            xdr.ScVal.scvString("Description hash"),
-            xdr.ScVal.scvString("0") // No deadline
-          )
+          postJobCall(contract, {
+            client: client.publicKey(),
+            amount: JOB_AMOUNT,
+            description: `Concurrent Job ${i}`,
+            token: TOKEN_ID,
+          })
         )
         .setTimeout(30)
         .build();
@@ -81,7 +85,14 @@ async function simulateConcurrentAccepts(server, contract, client, freelancers) 
   // 1. Post a single job
   const sourceAccount = await server.getAccount(client.publicKey());
   const postTx = new TransactionBuilder(sourceAccount, { fee: "10000", networkPassphrase: NETWORK_PASSPHRASE })
-    .addOperation(contract.call("post_job", xdr.ScVal.scvString("Contested Job"), xdr.ScVal.scvString("Hash"), xdr.ScVal.scvString("0")))
+    .addOperation(
+      postJobCall(contract, {
+        client: client.publicKey(),
+        amount: JOB_AMOUNT,
+        description: "Contested Job",
+        token: TOKEN_ID,
+      })
+    )
     .setTimeout(30)
     .build();
   postTx.sign(client);
@@ -98,7 +109,7 @@ async function simulateConcurrentAccepts(server, contract, client, freelancers) 
     try {
       const acct = await server.getAccount(freelancer.publicKey());
       const tx = new TransactionBuilder(acct, { fee: "10000", networkPassphrase: NETWORK_PASSPHRASE })
-        .addOperation(contract.call("accept_job", xdr.ScVal.scvU64(new xdr.Uint64(jobId))))
+        .addOperation(acceptJobCall(contract, freelancer.publicKey(), jobId))
         .setTimeout(30)
         .build();
       tx.sign(freelancer);
@@ -134,6 +145,29 @@ async function simulateConcurrentAccepts(server, contract, client, freelancers) 
   console.log(`Identified Data Conflicts: ${conflicts}`);
 }
 
+/**
+ * Simulates one post_job with the current ABI before generating load, so an
+ * ABI or funding mismatch stops the run instead of producing 100 failures.
+ */
+async function preflightPostJob(server, contract, client) {
+  const account = await server.getAccount(client.publicKey());
+  const tx = new TransactionBuilder(account, { fee: "10000", networkPassphrase: NETWORK_PASSPHRASE })
+    .addOperation(
+      postJobCall(contract, {
+        client: client.publicKey(),
+        amount: JOB_AMOUNT,
+        description: "Preflight Job",
+        token: TOKEN_ID,
+      })
+    )
+    .setTimeout(30)
+    .build();
+  const simulation = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(simulation)) {
+    throw new Error(`post_job preflight failed: ${simulation.error}`);
+  }
+}
+
 async function run() {
   if (!CONTRACT_ID) {
     console.error("Please set CONTRACT_ID environment variable.");
@@ -155,7 +189,9 @@ async function run() {
   // For this script, we assume they are funded or we fund sequentially (slow).
   // ...
 
-  console.log("Accounts ready. Starting load test.");
+  console.log("Accounts ready. Running a post_job preflight...");
+  await preflightPostJob(server, contract, clients[0]);
+  console.log("Preflight passed. Starting load test.");
   
   // Scenario 1
   await simulateConcurrentPostings(server, contract, clients);

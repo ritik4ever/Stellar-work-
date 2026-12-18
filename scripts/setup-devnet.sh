@@ -6,6 +6,19 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="$PROJECT_DIR/.env.dev"
 CONTRACT_DIR="$PROJECT_DIR/contracts/escrow"
 ADDRESSES_FILE="$PROJECT_DIR/contract-addresses.json"
+RPC_URL="http://localhost:8000"
+PASSPHRASE="Standalone Network ; February 2017"
+STRKEY_CONTRACT_REGEX='^C[A-Z2-7]{55}$'
+
+fail() {
+    echo "Error: $*" >&2
+    echo "Setup failed; existing $ENV_FILE and $ADDRESSES_FILE were left unchanged." >&2
+    exit 1
+}
+
+require_contract_id() {
+    [[ "$2" =~ $STRKEY_CONTRACT_REGEX ]] || fail "$1 is not a valid contract ID: '$2'"
+}
 
 echo "============================================"
 echo " StellarWork Local DevNet Setup"
@@ -76,31 +89,58 @@ fi
 CONTRACT_ID=$(soroban contract deploy \
     --wasm "$WASM_PATH" \
     --source-account "$ADMIN_SECRET" \
-    --rpc-url http://localhost:8000 \
-    --network-passphrase "Standalone Network ; February 2017" 2>&1)
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$PASSPHRASE") || fail "contract deploy failed"
+require_contract_id "Deployed contract" "$CONTRACT_ID"
 echo "  Contract deployed: $CONTRACT_ID"
 
 echo ""
 echo "[5/6] Initializing contract..."
-NATIVE_TOKEN="$(soroban lab token wrap \
+WRAP_ERR="$(mktemp)"
+trap 'rm -f "$WRAP_ERR"' EXIT
+if ! soroban lab token wrap \
     --source-account "$ADMIN_SECRET" \
-    --rpc-url http://localhost:8000 \
-    --network-passphrase "Standalone Network ; February 2017" \
-    --asset "native" 2>&1 | head -1 || true)"
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$PASSPHRASE" \
+    --asset "native" > /dev/null 2> "$WRAP_ERR"; then
+    # Wrapping fails if the native asset contract already exists; anything else is fatal.
+    grep -qi "already exists" "$WRAP_ERR" || fail "native token wrap failed: $(cat "$WRAP_ERR")"
+    echo "  Native asset contract already exists."
+fi
+NATIVE_TOKEN="$(soroban lab token id \
+    --asset "native" \
+    --rpc-url "$RPC_URL" \
+    --network-passphrase "$PASSPHRASE")" || fail "could not read the native token contract ID"
+require_contract_id "Native token" "$NATIVE_TOKEN"
 
-soroban contract invoke \
-    --id "$CONTRACT_ID" \
-    --source-account "$ADMIN_SECRET" \
-    --rpc-url http://localhost:8000 \
-    --network-passphrase "Standalone Network ; February 2017" \
-    -- \
-    initialize \
-    --admin "$ADMIN_ADDRESS" \
-    --native-token "$NATIVE_TOKEN" 2>&1 || echo "  (May already be initialized)"
+invoke() {
+    soroban contract invoke \
+        --id "$CONTRACT_ID" \
+        --source-account "$ADMIN_SECRET" \
+        --rpc-url "$RPC_URL" \
+        --network-passphrase "$PASSPHRASE" \
+        -- "$@"
+}
+
+if ! INIT_OUTPUT="$(invoke initialize --admin "$ADMIN_ADDRESS" --native-token "$NATIVE_TOKEN" 2>&1)"; then
+    # Only treat this as "already initialized" if the stored config is ours.
+    CURRENT_ADMIN="$(invoke get_admin 2>/dev/null | tr -d '"')" || CURRENT_ADMIN=""
+    CURRENT_TOKEN="$(invoke get_native_token 2>/dev/null | tr -d '"')" || CURRENT_TOKEN=""
+    if [[ "$CURRENT_ADMIN" != "$ADMIN_ADDRESS" || "$CURRENT_TOKEN" != "$NATIVE_TOKEN" ]]; then
+        fail "initialize failed: $INIT_OUTPUT"
+    fi
+    echo "  Already initialized with the expected admin and native token."
+else
+    echo "  Contract initialized."
+fi
 
 echo ""
 echo "[6/6] Saving environment configuration..."
-cat > "$ENV_FILE" << EOF
+# Write to temporary files and move them into place only once both are complete.
+ENV_TMP="$(mktemp "$ENV_FILE.XXXXXX")"
+ADDRESSES_TMP="$(mktemp "$ADDRESSES_FILE.XXXXXX")"
+trap 'rm -f "$WRAP_ERR" "$ENV_TMP" "$ADDRESSES_TMP"' EXIT
+cat > "$ENV_TMP" << EOF
 # StellarWork Local DevNet Configuration
 # Generated: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 NEXT_PUBLIC_CONTRACT_ID=$CONTRACT_ID
@@ -112,20 +152,19 @@ ADMIN_ADDRESS=$ADMIN_ADDRESS
 EOF
 
 # Update contract-addresses.json
-if [ ! -f "$ADDRESSES_FILE" ]; then
-    echo '{}' > "$ADDRESSES_FILE"
-fi
 node -e "
 const fs = require('fs');
-const data = JSON.parse(fs.readFileSync('$ADDRESSES_FILE', 'utf8'));
+const data = fs.existsSync('$ADDRESSES_FILE') ? JSON.parse(fs.readFileSync('$ADDRESSES_FILE', 'utf8')) : {};
 data.dev = data.dev || {};
 data.dev.contractId = '$CONTRACT_ID';
 data.dev.rpcUrl = 'http://localhost:8000';
 data.dev.passphrase = 'Standalone Network ; February 2017';
 data.dev.admin = '$ADMIN_ADDRESS';
 data.dev.nativeToken = '$NATIVE_TOKEN';
-fs.writeFileSync('$ADDRESSES_FILE', JSON.stringify(data, null, 2) + '\n');
+fs.writeFileSync('$ADDRESSES_TMP', JSON.stringify(data, null, 2) + '\n');
 "
+mv "$ENV_TMP" "$ENV_FILE"
+mv "$ADDRESSES_TMP" "$ADDRESSES_FILE"
 
 echo ""
 echo "============================================"
