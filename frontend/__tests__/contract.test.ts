@@ -49,10 +49,11 @@ import {
 import { truncateAddress } from "../lib/stellar";
 
 const CONTRACT_ID = "CCONTRACT123";
-const CONTRACT_ID_ERROR = "NEXT_PUBLIC_CONTRACT_ID is not configured.";
+const CONTRACT_ID_ERROR = "NEXT_PUBLIC_CONTRACT_ID_TESTNET or NEXT_PUBLIC_CONTRACT_ID is not configured.";
 const CALL_ERROR = new Error("contract call failed");
 
 function stubContractId(value: string | undefined) {
+  vi.stubEnv("NEXT_PUBLIC_NETWORK", "testnet");
   vi.stubEnv("NEXT_PUBLIC_CONTRACT_ID", value);
   vi.stubEnv("NEXT_PUBLIC_CONTRACT_ID_TESTNET", value);
   vi.stubEnv("NEXT_PUBLIC_CONTRACT_ID_FUTURENET", undefined);

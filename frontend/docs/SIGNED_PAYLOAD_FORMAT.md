@@ -448,10 +448,10 @@ need to supply what is relevant for their operation.
 | Variable | Default | Purpose |
 |---|---|---|
 | `NEXT_PUBLIC_ALLOWED_ORIGINS` | `""` | Comma-separated additional trusted origins for origin validation. The current `window.location.origin` and the hard-coded `stellarwork.org` domains are always trusted. |
-| `NEXT_PUBLIC_NETWORK` | `"testnet"` | Active Stellar network. Controls the network passphrase used in signing. |
+| `NEXT_PUBLIC_NETWORK` | Required | Active Stellar network. Controls the network passphrase used in signing. |
 | `NEXT_PUBLIC_CONTRACT_ID` | — | Deployed escrow contract address. |
-| `NEXT_PUBLIC_CONTRACT_ID_TESTNET` | — | Per-network override. |
-| `NEXT_PUBLIC_CONTRACT_ID_MAINNET` | — | Per-network override. |
+| `NEXT_PUBLIC_CONTRACT_ID_TESTNET` | — | Testnet contract override. |
+| `NEXT_PUBLIC_CONTRACT_ID_MAINNET` | — | Mainnet contract override. |
 
 ---
 
