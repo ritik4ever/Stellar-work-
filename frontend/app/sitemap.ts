@@ -1,23 +1,27 @@
 import type { MetadataRoute } from "next";
+import { headers } from "next/headers";
+import { getSiteBaseUrl } from "@/lib/site-url";
 
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL ?? "https://stellarwork.app";
+export const dynamic = "force-dynamic";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const baseUrl = getSiteBaseUrl(await headers());
+
   return [
     {
-      url: BASE_URL,
+      url: baseUrl,
       lastModified: new Date(),
       changeFrequency: "always",
       priority: 1,
     },
     {
-      url: `${BASE_URL}/post-job`,
+      url: `${baseUrl}/post-job`,
       lastModified: new Date(),
       changeFrequency: "monthly",
       priority: 0.8,
     },
     {
-      url: `${BASE_URL}/dashboard`,
+      url: `${baseUrl}/dashboard`,
       lastModified: new Date(),
       changeFrequency: "daily",
       priority: 0.7,
