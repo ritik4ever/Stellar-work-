@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { verifyDeployedContract } = require('./lib/contract-check');
 
 const network = process.argv[2] || 'testnet';
 const registryPath = path.join(__dirname, '..', 'contract-addresses.json');
@@ -73,10 +74,12 @@ async function runSmokeTests() {
   }
 
   console.log(`\n[2/4] Verifying Contract ID Format (${config.contractId || 'NONE'})...`);
-  if (!config.contractId || !/^C[A-Z0-9]{55}$/.test(config.contractId)) {
-    console.warn(`  ⚠️ WARNING: Contract ID is unpopulated or non-standard.`);
-  } else {
-    console.log(`  ✔ Valid Soroban Contract ID: ${config.contractId}`);
+  try {
+    const { latestLedger } = await verifyDeployedContract(config);
+    console.log(`  ✔ Contract instance found (ledger ${latestLedger}).`);
+  } catch (err) {
+    console.error(`  ❌ FAILED: ${err.message}`);
+    process.exit(1);
   }
 
   console.log(`\n[3/4] Verifying Horizon API (${config.horizonUrl})...`);

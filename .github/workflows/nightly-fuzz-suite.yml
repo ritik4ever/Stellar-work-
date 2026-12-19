@@ -25,24 +25,40 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Setup nightly toolchain for cargo-fuzz
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-21
+
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz || true
+        run: cargo +nightly-2026-08-21 install cargo-fuzz --version 0.12.0 --locked
 
       - name: Run Full Escrow Contract Tests
         run: |
           cd contracts/escrow
           cargo test --all-targets --all-features
 
-      - name: Run Contract Fuzz Targets (Bounded 5m)
+      - name: Run Contract Fuzz Targets (Bounded 5m each)
+        timeout-minutes: 20
+        working-directory: contracts/escrow
         run: |
-          cd contracts/escrow
-          cargo test --test '*' -- --nocapture || true
+          set -euo pipefail
+          targets=$(cargo +nightly-2026-08-21 fuzz list)
+          if [ -z "$targets" ]; then
+            echo "::error::No fuzz targets found"
+            exit 1
+          fi
+          for target in $targets; do
+            echo "::group::cargo fuzz run $target"
+            cargo +nightly-2026-08-21 fuzz run "$target" -- -max_total_time=300
+            echo "::endgroup::"
+          done
 
       - name: Run Frontend Full Unit Suite
         run: |
           cd frontend
           npm ci
-          npm run test -- --ci --maxWorkers=2 || true
+          npm run test -- --maxWorkers=2
 
       - name: Upload Nightly Reports Artifact
         if: always()
@@ -51,6 +67,7 @@ jobs:
           name: nightly-test-reports
           path: |
             contracts/escrow/target/
+            contracts/escrow/fuzz/artifacts/
             frontend/coverage/
 
       - name: Create Issue on Schedule Failure
