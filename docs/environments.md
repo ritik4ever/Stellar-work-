@@ -9,7 +9,7 @@ Create `frontend/.env.local` from `frontend/.env.example` for local development.
 | Variable | Required | Default | Used by | Description |
 | --- | --- | --- | --- | --- |
 | `NEXT_PUBLIC_CONTRACT_ID` | Yes | None | `frontend/lib/contract.ts` | Deployed escrow contract ID for the selected network. This is printed by `soroban contract deploy` and usually starts with `C`. |
-| `NEXT_PUBLIC_NETWORK` | No | `testnet` | `frontend/lib/stellar.ts` | Selects the Stellar network passphrase and explorer links. Set to `mainnet` for public network; any other value uses Testnet. |
+| `NEXT_PUBLIC_NETWORK` | Yes | None | `frontend/lib/stellar.ts` | Selects the Stellar network passphrase, explorer links, and matching contract ID. Must be `testnet`, `futurenet`, or `mainnet`. |
 | `NEXT_PUBLIC_SOROBAN_RPC` | No | `https://soroban-testnet.stellar.org` | `frontend/lib/stellar.ts` | Soroban RPC endpoint used for simulations, reads, and transaction submission. Set this explicitly for Mainnet. |
 | `NEXT_PUBLIC_NATIVE_TOKEN` | No | Empty string | `frontend/app/post-job/page.tsx` | Optional token contract address used to prefill the Post Job form. Users can still type a token address manually. |
 | `NEXT_PUBLIC_ADMIN_ADDRESS` | No | Empty string | `frontend/app/navigation.tsx`, `frontend/app/admin/page.tsx` | Admin Stellar address (starting with `G`). When set, the Admin link and panel are accessible only to this exact connected wallet (case-sensitive). When unset, admin features and navigation links are hidden and mutating actions are disabled for safety. |
@@ -21,13 +21,14 @@ Create `frontend/.env.local` from `frontend/.env.example` for local development.
 `frontend/lib/config.ts`'s `validateConfig()`, but fails the build (exit code
 1) rather than surfacing a runtime error to a user in the browser:
 
-- Missing `NEXT_PUBLIC_CONTRACT_ID` (and no per-network fallback set) — error
-- `NEXT_PUBLIC_CONTRACT_ID` that isn't a well-formed Soroban contract ID
+- Missing `NEXT_PUBLIC_NETWORK` or an unrecognized network — error
+- Missing contract ID for the selected network (or generic `NEXT_PUBLIC_CONTRACT_ID` fallback) — error
+- Selected contract ID that isn't a well-formed Soroban contract ID
   (`C` + 55 base32 characters) — error
 - `NEXT_PUBLIC_NETWORK=mainnet` combined with a `NEXT_PUBLIC_SOROBAN_RPC`
   that still points at a testnet endpoint — error
-- Unrecognized `NEXT_PUBLIC_NETWORK` value, missing `NEXT_PUBLIC_NATIVE_TOKEN`,
-  missing `NEXT_PUBLIC_ADMIN_ADDRESS` — warning only, build continues
+- Missing `NEXT_PUBLIC_NATIVE_TOKEN`, missing `NEXT_PUBLIC_ADMIN_ADDRESS` —
+  warning only, build continues
 
 Run it standalone at any time with `npm run validate-env` from `frontend/`.
 
@@ -50,7 +51,7 @@ All environment variables are prefixed with `NEXT_PUBLIC_` to make them availabl
 
 | Variable | Description | Default | Usage |
 |----------|-------------|---------|-------|
-| `NEXT_PUBLIC_NETWORK` | Target Stellar network | `testnet` | Controls network passphrase and explorer URLs. Set to `mainnet` for production. |
+| `NEXT_PUBLIC_NETWORK` | Target Stellar network | *Required* | Controls network passphrase, explorer URLs, and contract ID selection. Set explicitly to `mainnet` for production. |
 | `NEXT_PUBLIC_SOROBAN_RPC` | Soroban RPC endpoint URL | `https://soroban-testnet.stellar.org` | Used in `frontend/lib/stellar.ts` for RPC connections |
 | `NEXT_PUBLIC_ADMIN_ADDRESS` | Admin wallet address for admin panel access | *None* | Controls access to admin features. When set, access is granted only to this exact case-sensitive address. When unset, admin features are disabled for safety. |
 | `NEXT_PUBLIC_NATIVE_TOKEN` | Default native token contract address | *None* | Pre-fills the token address field in the post-job form |
@@ -66,7 +67,7 @@ The following variables are documented in `frontend/README.md` but **not current
 
 ## Target Environments
 
-### Testnet (Default)
+### Testnet
 
 - **Network Passphrase**: `Test SDF Network ; September 2015`
 - **RPC URL**: `https://soroban-testnet.stellar.org`
@@ -143,19 +144,10 @@ The `docker-compose.yml` file sets the following environment variables for the f
 
 ## Network Detection Logic
 
-The network is determined in `frontend/lib/stellar.ts`:
-
-```typescript
-const getNetwork = () =>
-  process.env.NEXT_PUBLIC_NETWORK === "mainnet" ? "mainnet" : "testnet";
-
-const getNetworkPassphrase = () =>
-  process.env.NEXT_PUBLIC_NETWORK === "mainnet"
-    ? Networks.PUBLIC
-    : Networks.TESTNET;
-```
-
-If `NEXT_PUBLIC_NETWORK` is not set or is not `"mainnet"`, the application defaults to testnet.
+`NEXT_PUBLIC_NETWORK` must be explicitly set to `"testnet"`, `"futurenet"`, or
+`"mainnet"`. The selected value controls the network passphrase, explorer URLs,
+and network-specific contract ID; missing or unrecognized values are
+configuration errors.
 
 ## Explorer URLs
 

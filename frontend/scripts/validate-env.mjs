@@ -12,37 +12,37 @@
 const errors = [];
 const warnings = [];
 
-const contractId =
-  process.env.NEXT_PUBLIC_CONTRACT_ID_TESTNET ??
-  process.env.NEXT_PUBLIC_CONTRACT_ID_FUTURENET ??
-  process.env.NEXT_PUBLIC_CONTRACT_ID_MAINNET ??
-  process.env.NEXT_PUBLIC_CONTRACT_ID ??
-  "";
-
-if (!contractId) {
+const networkRaw = process.env.NEXT_PUBLIC_NETWORK ?? "";
+const validNetworks = ["mainnet", "testnet", "futurenet"];
+const network = validNetworks.includes(networkRaw) ? networkRaw : null;
+if (!network) {
   errors.push(
-    "NEXT_PUBLIC_CONTRACT_ID is required (or one of the per-network " +
-      "variants: NEXT_PUBLIC_CONTRACT_ID_TESTNET / _FUTURENET / _MAINNET). " +
+    networkRaw
+      ? `NEXT_PUBLIC_NETWORK has unrecognized value "${networkRaw}" (expected "mainnet", "testnet", or "futurenet").`
+      : 'NEXT_PUBLIC_NETWORK is required (expected "mainnet", "testnet", or "futurenet").',
+  );
+}
+
+const networkContractId = network
+  ? process.env[`NEXT_PUBLIC_CONTRACT_ID_${network.toUpperCase()}`]
+  : "";
+const contractId = networkContractId || process.env.NEXT_PUBLIC_CONTRACT_ID || "";
+
+if (network && !contractId) {
+  errors.push(
+    `NEXT_PUBLIC_CONTRACT_ID_${network.toUpperCase()} or NEXT_PUBLIC_CONTRACT_ID is required. ` +
       "Set it to the deployed escrow contract ID.",
   );
-} else if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+} else if (contractId && !/^C[A-Z2-7]{55}$/.test(contractId)) {
   // Soroban contract IDs are StrKey-encoded: 'C' prefix + 55 base32 chars.
   errors.push(
-    `NEXT_PUBLIC_CONTRACT_ID ("${contractId}") does not look like a valid ` +
+    `Selected contract ID ("${contractId}") does not look like a valid ` +
       "Soroban contract ID (expected 'C' followed by 55 base32 characters).",
   );
 }
 
-const networkRaw = process.env.NEXT_PUBLIC_NETWORK ?? "";
-if (networkRaw && !["mainnet", "testnet", "futurenet"].includes(networkRaw)) {
-  warnings.push(
-    `NEXT_PUBLIC_NETWORK has unrecognized value "${networkRaw}" ` +
-      '(expected "mainnet", "testnet", or "futurenet"); the app will default to "testnet".',
-  );
-}
-
 const sorobanRpc = process.env.NEXT_PUBLIC_SOROBAN_RPC ?? "";
-if (networkRaw === "mainnet" && sorobanRpc.includes("testnet")) {
+if (network === "mainnet" && sorobanRpc.includes("testnet")) {
   errors.push(
     "NEXT_PUBLIC_NETWORK is \"mainnet\" but NEXT_PUBLIC_SOROBAN_RPC points " +
       "to a testnet endpoint. Refusing to build a mainnet deployment " +
