@@ -59,6 +59,67 @@ describe("CSP Report Ingestion Route Handler", () => {
     );
   });
 
+  it("redacts and truncates URI fields in opt-in debug logs", async () => {
+    const originalDebug = process.env.CSP_REPORT_DEBUG;
+    process.env.CSP_REPORT_DEBUG = "true";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const req = new Request("https://example.com/api/csp-report", {
+        method: "POST",
+        body: JSON.stringify({
+          "csp-report": {
+            "document-uri": `https://example.com/${"a".repeat(250)}?token=private#section`,
+            "violated-directive": "script-src",
+            "blocked-uri": "https://blocked.example/resource?secret=private#fragment",
+          },
+        }),
+      });
+
+      const res = await POST(req);
+
+      expect(res.status).toBe(204);
+      expect(warnSpy).toHaveBeenCalledOnce();
+      const logged = String(warnSpy.mock.calls[0]?.[0]);
+      expect(logged).not.toContain("private");
+      expect(logged).not.toContain("#section");
+      expect(logged).toContain(`${"a".repeat(200)}...`);
+    } finally {
+      if (originalDebug === undefined) {
+        delete process.env.CSP_REPORT_DEBUG;
+      } else {
+        process.env.CSP_REPORT_DEBUG = originalDebug;
+      }
+    }
+  });
+
+  it("does not log reports unless CSP debug logging is explicitly enabled", async () => {
+    const originalDebug = process.env.CSP_REPORT_DEBUG;
+    delete process.env.CSP_REPORT_DEBUG;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const req = new Request("https://example.com/api/csp-report", {
+        method: "POST",
+        body: JSON.stringify({
+          "csp-report": {
+            "document-uri": "https://example.com/",
+            "violated-directive": "script-src",
+          },
+        }),
+      });
+
+      const res = await POST(req);
+
+      expect(res.status).toBe(204);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      if (originalDebug !== undefined) {
+        process.env.CSP_REPORT_DEBUG = originalDebug;
+      }
+    }
+  });
+
   it("rejects malformed payloads with 400", async () => {
     const req = new Request("https://example.com/api/csp-report", {
       method: "POST",

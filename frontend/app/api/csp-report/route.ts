@@ -4,11 +4,23 @@ export const dynamic = "force-dynamic";
 
 /** Maximum allowed payload size for a CSP report (16 KB). */
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_LOG_FIELD_LENGTH = 200;
 
 /** Simple in-memory sliding-window rate limiter per client IP */
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS_PER_WINDOW = 120;
 const clientRequestMap = new Map<string, { count: number; resetAt: number }>();
+
+function truncateLogField(value: string): string {
+  const sanitized = value.replace(/[\r\n\t]/g, " ");
+  return sanitized.length > MAX_LOG_FIELD_LENGTH
+    ? `${sanitized.slice(0, MAX_LOG_FIELD_LENGTH)}...`
+    : sanitized;
+}
+
+function redactUriForLog(uri: string): string {
+  return truncateLogField(uri.split(/[?#]/, 1)[0]);
+}
 
 function isRateLimited(clientIp: string): boolean {
   const now = Date.now();
@@ -139,9 +151,14 @@ export async function POST(request: Request): Promise<Response> {
     recordCspViolation(directive, blockedUri, documentUri);
     ingestedCount++;
 
-    if (process.env.NODE_ENV !== "production") {
+    if (
+      process.env.NODE_ENV !== "production" &&
+      process.env.CSP_REPORT_DEBUG === "true"
+    ) {
       console.warn(
-        `[CSP Violation] directive=${directive} blockedUri=${blockedUri} documentUri=${documentUri}`,
+        `[CSP Violation] directive=${truncateLogField(directive)} ` +
+          `blockedUri=${redactUriForLog(blockedUri)} ` +
+          `documentUri=${redactUriForLog(documentUri)}`,
       );
     }
   }
