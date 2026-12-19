@@ -102,6 +102,27 @@ describe("metrics registry", () => {
     expect(renderMetrics()).toContain('stellarwork_page_views_total{path="/settings"} 1');
   });
 
+  it("groups locale-prefixed routes and dynamic message addresses", () => {
+    expect(normalizePath("/es/dashboard?tab=activity")).toBe("/dashboard");
+    expect(normalizePath("/fr/dashboard")).toBe("/fr/dashboard");
+
+    recordPageView("/en/job/123?source=feed");
+    recordPageView("/es/job/456#details");
+    recordPageView("/en/profile/ADDRESS1");
+    recordPageView("/es/profile/ADDRESS2");
+    recordPageView("/en/messages/ADDRESS1");
+    recordPageView("/es/messages/ADDRESS2");
+
+    const output = renderMetrics();
+    expect(output).toContain('stellarwork_page_views_total{path="/job/[id]"} 2');
+    expect(output).toContain('stellarwork_page_views_total{path="/profile/[id]"} 2');
+    expect(output).toContain(
+      'stellarwork_page_views_total{path="/messages/[address]"} 2',
+    );
+    expect(output).not.toContain('path="/en/');
+    expect(output).not.toContain('path="/es/');
+  });
+
   // ── BUG-78: Finite Sample Bounds & Histogram Sum Overflow Prevention ────────
   it("rejects non-finite or oversized samples to prevent histogram sum overflowing to Infinity", () => {
     // Attempt to submit two huge numbers that would cause Number.MAX_VALUE overflow

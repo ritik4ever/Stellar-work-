@@ -1,3 +1,5 @@
+import { routing } from "@/i18n/routing";
+
 /**
  * Minimal in-process Prometheus registry (server side only).
  *
@@ -259,11 +261,17 @@ export function sanitizeLabel(value: unknown, fallback = "unknown"): string {
 export function normalizePath(path: unknown, fallback = "/"): string {
   if (typeof path !== "string" || !path.trim()) return fallback;
   let p = path.split("?")[0].split("#")[0].trim();
-  if (!p.startsWith("/")) p = /;
+  if (!p.startsWith("/")) p = `/${p}`;
+
+  const localePrefix = routing.locales.find(
+    (locale) => p === `/${locale}` || p.startsWith(`/${locale}/`),
+  );
+  if (localePrefix) p = p.slice(localePrefix.length + 1) || "/";
 
   // Canonicalize dynamic segments
   p = p.replace(/\/job\/[^/]+/g, "/job/[id]");
   p = p.replace(/\/profile\/[^/]+/g, "/profile/[id]");
+  p = p.replace(/\/messages\/[^/]+/g, "/messages/[address]");
 
   return sanitizeLabel(p, fallback);
 }
@@ -274,7 +282,6 @@ export function recordWebVital(
   path: string,
 ) {
   observe(webVital, { metric, path: normalizePath(path) }, valueMs);
-}
 }
 
 export function recordLayoutShift(score: number, path: string) {
