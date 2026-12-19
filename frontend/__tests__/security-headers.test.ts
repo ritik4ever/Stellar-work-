@@ -31,6 +31,14 @@ describe("Security Headers Configuration", () => {
       expect(cspValue).toContain("report-uri /api/csp-report");
       expect(cspValue).toContain("report-to csp-endpoint");
 
+      const directives = cspValue!
+        .split(";")
+        .map((directive) => directive.trim());
+      const directiveNames = directives.map(
+        (directive) => directive.split(/\s+/, 1)[0],
+      );
+      expect(new Set(directiveNames).size).toBe(directiveNames.length);
+
       // Assert no unsafe keywords appear in the emitted policy
       expect(cspValue).not.toContain("'unsafe-inline'");
       expect(cspValue).not.toContain("'unsafe-eval'");

@@ -21,26 +21,46 @@ const DEFAULTS = {
   ipfsGatewayUrl: "https://dweb.link/ipfs/",
 };
 
+function getConfiguredNetwork(): AppConfig["network"] | null {
+  const network = process.env.NEXT_PUBLIC_NETWORK;
+  if (network === "mainnet" || network === "testnet" || network === "futurenet") {
+    return network;
+  }
+  return null;
+}
+
+function getContractIdForNetwork(network: AppConfig["network"]): string {
+  const networkContractId = {
+    testnet: process.env.NEXT_PUBLIC_CONTRACT_ID_TESTNET,
+    futurenet: process.env.NEXT_PUBLIC_CONTRACT_ID_FUTURENET,
+    mainnet: process.env.NEXT_PUBLIC_CONTRACT_ID_MAINNET,
+  }[network];
+  return networkContractId || process.env.NEXT_PUBLIC_CONTRACT_ID || "";
+}
+
 export function validateConfig(): ConfigValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const contractId =
-    process.env.NEXT_PUBLIC_CONTRACT_ID_TESTNET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID_FUTURENET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID_MAINNET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID ??
-    "";
-  if (!contractId) {
-    errors.push("NEXT_PUBLIC_CONTRACT_ID is required. Set it to the deployed escrow contract ID.");
+  const networkRaw = process.env.NEXT_PUBLIC_NETWORK;
+  const configuredNetwork = getConfiguredNetwork();
+  const network = configuredNetwork ?? DEFAULTS.network;
+  if (!configuredNetwork) {
+    errors.push(
+      networkRaw
+        ? `NEXT_PUBLIC_NETWORK has unrecognized value "${networkRaw}". Set it to "testnet", "futurenet", or "mainnet".`
+        : 'NEXT_PUBLIC_NETWORK is required. Set it to "testnet", "futurenet", or "mainnet".',
+    );
   }
 
-  const networkRaw = process.env.NEXT_PUBLIC_NETWORK ?? "";
-  let network: "mainnet" | "testnet" | "futurenet" = DEFAULTS.network;
-  if (networkRaw === "mainnet" || networkRaw === "futurenet") {
-    network = networkRaw;
-  } else if (networkRaw && networkRaw !== "testnet") {
-    warnings.push(`NEXT_PUBLIC_NETWORK has unrecognized value "${networkRaw}", defaulting to "testnet".`);
+  const contractId = configuredNetwork ? getContractIdForNetwork(configuredNetwork) : "";
+  if (!contractId) {
+    const networkContractVar = configuredNetwork
+      ? `NEXT_PUBLIC_CONTRACT_ID_${configuredNetwork.toUpperCase()}`
+      : "NEXT_PUBLIC_CONTRACT_ID for the selected network";
+    errors.push(
+      `${networkContractVar} or NEXT_PUBLIC_CONTRACT_ID is required. Set it to the deployed escrow contract ID.`,
+    );
   }
 
   const sorobanRpc = process.env.NEXT_PUBLIC_SOROBAN_RPC || DEFAULTS.sorobanRpc;
@@ -82,18 +102,26 @@ export function validateConfig(): ConfigValidationResult {
 }
 
 export function getConfig(): AppConfig {
-  return validateConfig().config;
+  const result = validateConfig();
+  if (!result.valid) {
+    throw new Error(result.errors.join(" "));
+  }
+  return result.config;
 }
 
 export function requireContractId(): string {
-  const contractId =
-    process.env.NEXT_PUBLIC_CONTRACT_ID_TESTNET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID_FUTURENET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID_MAINNET ??
-    process.env.NEXT_PUBLIC_CONTRACT_ID ??
-    "";
+  const network = getConfiguredNetwork();
+  if (!network) {
+    throw new Error(
+      'NEXT_PUBLIC_NETWORK must be set to "testnet", "futurenet", or "mainnet".',
+    );
+  }
+
+  const contractId = getContractIdForNetwork(network);
   if (!contractId) {
-    throw new Error("NEXT_PUBLIC_CONTRACT_ID is not configured.");
+    throw new Error(
+      `NEXT_PUBLIC_CONTRACT_ID_${network.toUpperCase()} or NEXT_PUBLIC_CONTRACT_ID is not configured.`,
+    );
   }
   return contractId;
 }

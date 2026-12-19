@@ -53,7 +53,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | Variable | Required | Description |
 |---|---|---|
 | `NEXT_PUBLIC_CONTRACT_ID` | ✅ | Deployed escrow contract ID on Stellar |
-| `NEXT_PUBLIC_NETWORK` |  | `testnet` or `mainnet`; defaults to `testnet` |
+| `NEXT_PUBLIC_NETWORK` | ✅ | `testnet`, `futurenet`, or `mainnet`; must match the deployed contract |
 | `NEXT_PUBLIC_SOROBAN_RPC` |  | Soroban RPC endpoint; defaults to `https://soroban-testnet.stellar.org` |
 | `NEXT_PUBLIC_NATIVE_TOKEN` |  | Optional token contract address used to prefill the Post Job form |
 | `NEXT_PUBLIC_ADMIN_ADDRESS` |  | Optional admin Stellar address used to gate the Admin UI |
