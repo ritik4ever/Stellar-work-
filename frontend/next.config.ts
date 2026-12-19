@@ -71,13 +71,12 @@ const nextConfig: NextConfig = {
 
     const connectSrcDirectives = ALLOWED_CONNECT_HOSTS.join(" ");
 
+    // Middleware replaces this baseline with a per-request nonce/strict-dynamic
+    // policy on matched page routes.
     const cspDirectives = [
       "default-src 'self'",
       "script-src 'self'",
       "style-src 'self'",
-      "img-src 'self' data: blob: https:",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-      "style-src 'self' 'unsafe-inline'",
       `img-src ${imgSrcDirectives}`,
       "font-src 'self' data:",
       // *.sentry.io is added so the Sentry SDK can send events when the
