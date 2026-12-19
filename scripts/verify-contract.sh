@@ -5,6 +5,10 @@ CONTRACT_ID="${1:-}"
 NETWORK="${2:-testnet}"
 WASM_FILE="${3:-}"
 
+# Set VERIFY_BEST_EFFORT=1 to exit 0 (with an INCOMPLETE status) when the
+# deployed hash cannot be fetched or StellarExpert does not accept the request.
+BEST_EFFORT="${VERIFY_BEST_EFFORT:-0}"
+
 if [[ -z "$CONTRACT_ID" ]]; then
   echo "Usage: $0 <contract-id> [network] [wasm-file]"
   echo ""
@@ -55,18 +59,25 @@ case "$NETWORK" in
 esac
 
 echo "Fetching deployed contract hash from $NETWORK..."
-DEPLOYED_HASH=$(soroban contract fetch \
+DEPLOYED_WASM="$(mktemp)"
+trap 'rm -f "$DEPLOYED_WASM"' EXIT
+DEPLOYED_HASH=""
+if soroban contract fetch \
   --id "$CONTRACT_ID" \
   --rpc-url "$RPC_URL" \
   --network-passphrase "$NETWORK_PASSPHRASE" \
-  --output-file /dev/stdout 2>/dev/null | sha256sum | cut -d' ' -f1 || echo "")
+  --out-file "$DEPLOYED_WASM" 2>/dev/null && [[ -s "$DEPLOYED_WASM" ]]; then
+  DEPLOYED_HASH=$(sha256sum "$DEPLOYED_WASM" | cut -d' ' -f1)
+fi
 
+HASH_STATUS="not compared"
 if [[ -z "$DEPLOYED_HASH" ]]; then
-  echo "Warning: Could not fetch deployed contract hash. Skipping hash comparison."
+  echo "Warning: Could not fetch the deployed contract. Skipping hash comparison."
 else
   echo "Deployed contract hash: $DEPLOYED_HASH"
   if [[ "$LOCAL_HASH" == "$DEPLOYED_HASH" ]]; then
-    echo "Hashes match. Contract source is verified."
+    echo "Hashes match."
+    HASH_STATUS="matched"
   else
     echo "Error: Hash mismatch. Local build does not match deployed contract."
     echo "  Local:    $LOCAL_HASH"
@@ -93,28 +104,45 @@ EOF
 echo "$VERIFY_PAYLOAD"
 
 VERIFY_ENDPOINT="${EXPLORER_URL}/api/contract/${CONTRACT_ID}/verify"
-HTTP_RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+HTTP_RESPONSE=$(curl -sS --max-time 30 -w "\n%{http_code}" -X POST \
   -H "Content-Type: application/json" \
   -d "$VERIFY_PAYLOAD" \
-  "$VERIFY_ENDPOINT" 2>/dev/null || echo -e "\n000")
+  "$VERIFY_ENDPOINT" 2>/dev/null || printf '\n000')
 
-HTTP_BODY=$(echo "$HTTP_RESPONSE" | head -n -1)
-HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -n 1)
+HTTP_BODY=$(printf '%s\n' "$HTTP_RESPONSE" | sed '$d')
+HTTP_CODE=$(printf '%s\n' "$HTTP_RESPONSE" | tail -n 1)
 
 if [[ "$HTTP_CODE" == "200" || "$HTTP_CODE" == "201" || "$HTTP_CODE" == "202" ]]; then
-  echo "Verification submitted successfully."
+  SUBMISSION_STATUS="accepted (HTTP $HTTP_CODE)"
+  echo "Verification request accepted by StellarExpert."
   echo "View on StellarExpert: ${EXPLORER_URL}/contract/${CONTRACT_ID}"
 elif [[ "$HTTP_CODE" == "000" ]]; then
-  echo "Warning: Could not reach StellarExpert API. Contract may still be verified manually."
-  echo "Manual verification: ${EXPLORER_URL}/contract/${CONTRACT_ID}"
+  SUBMISSION_STATUS="failed (unreachable or timed out)"
+  echo "Error: Could not reach StellarExpert API."
 else
-  echo "Warning: StellarExpert API returned HTTP $HTTP_CODE."
+  SUBMISSION_STATUS="failed (HTTP $HTTP_CODE)"
+  echo "Error: StellarExpert API returned HTTP $HTTP_CODE."
   echo "Response: $HTTP_BODY"
-  echo "Manual verification may be required: ${EXPLORER_URL}/contract/${CONTRACT_ID}"
 fi
 
 echo ""
-echo "Verification complete."
-echo "  Contract ID: $CONTRACT_ID"
-echo "  Network:     $NETWORK"
-echo "  WASM Hash:   $LOCAL_HASH"
+echo "Verification summary:"
+echo "  Contract ID:     $CONTRACT_ID"
+echo "  Network:         $NETWORK"
+echo "  WASM Hash:       $LOCAL_HASH"
+echo "  Hash comparison: $HASH_STATUS"
+echo "  Submission:      $SUBMISSION_STATUS"
+
+# "accepted" means StellarExpert took the request, not that verification has finished.
+if [[ "$HASH_STATUS" == "matched" && "$SUBMISSION_STATUS" == accepted* ]]; then
+  echo "Result: SUBMITTED (hash matched, request accepted)"
+  exit 0
+fi
+
+echo "Manual verification may be required: ${EXPLORER_URL}/contract/${CONTRACT_ID}"
+if [[ "$BEST_EFFORT" == "1" ]]; then
+  echo "Result: INCOMPLETE (VERIFY_BEST_EFFORT=1, not failing)"
+  exit 0
+fi
+echo "Result: FAILED"
+exit 1
