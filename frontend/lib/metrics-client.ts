@@ -43,6 +43,11 @@ function enabled(): boolean {
 }
 
 export function flushMetrics() {
+  if (!enabled()) {
+    resetMetricsClient();
+    return;
+  }
+
   if (timer) {
     clearTimeout(timer);
     timer = null;
@@ -69,7 +74,10 @@ export function flushMetrics() {
 }
 
 export function reportSample(sample: MetricSample) {
-  if (!enabled()) return;
+  if (!enabled()) {
+    resetMetricsClient();
+    return;
+  }
 
   queue.push(sample);
   if (queue.length >= MAX_QUEUE) {
@@ -100,6 +108,13 @@ export function reportJobView(jobId: string) {
 
 export function reportSessionPing() {
   reportSample({ type: "session_ping" });
+}
+
+/** Drop queued metrics and cancel a pending flush without sending anything. */
+export function resetMetricsClient(): void {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  queue = [];
 }
 
 /** Buckets a thrown value into a coarse, low-cardinality error kind. */

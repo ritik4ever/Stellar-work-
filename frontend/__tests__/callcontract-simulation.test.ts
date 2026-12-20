@@ -12,6 +12,7 @@ const signTransactionSpy = vi.fn();
 
 const isAllowedMock = vi.fn();
 const getAddressMock = vi.fn();
+const getNetworkMock = vi.fn();
 
 class FakeAccount {
   constructor(public id: string, public sequence: string) {}
@@ -55,7 +56,7 @@ const sdkMocks = {
   Contract: FakeContract,
   Keypair: { random: () => ({ publicKey: () => "GANY" }) },
   Networks: { PUBLIC: "Public", TESTNET: "Test SDF Network ; September 2015" },
-  nativeToScVal: (value: unknown) => ({ __scval: value }),
+  nativeToScVal: (value: unknown) => ({ __decoded: value }),
   rpc: {
     Server: vi.fn().mockImplementation(() => ({
       getAccount,
@@ -82,21 +83,25 @@ const sdkMocks = {
   xdr: {},
 };
 
-vi.mock("@stellar/stellar-sdk", () => sdkMocks);
+vi.doMock("@stellar/stellar-sdk", () => sdkMocks);
 
-vi.mock("@stellar/freighter-api", () => ({
+vi.doMock("@stellar/freighter-api", () => ({
   getAddress: (...args: unknown[]) => getAddressMock(...args),
   isAllowed: (...args: unknown[]) => isAllowedMock(...args),
+  getNetwork: (...args: unknown[]) => getNetworkMock(...args),
   requestAccess: vi.fn(),
   signTransaction: (...args: unknown[]) => signTransactionSpy(...args),
 }));
 
 // Import the module under test AFTER mocks are registered.
-import { callContract } from "../lib/stellar";
+const { callContract } = await import("../lib/stellar");
 
 describe("callContract read-only simulation path", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv("NEXT_PUBLIC_NETWORK", "testnet");
+    window.localStorage.clear();
+    getNetworkMock.mockResolvedValue({ network: "TESTNET" });
     isSimulationError.mockReturnValue(false);
     isSimulationSuccess.mockReturnValue(true);
     assembleTransactionBuild.mockReturnValue({ toXDR: () => "ASSEMBLED_XDR" });
@@ -107,7 +112,7 @@ describe("callContract read-only simulation path", () => {
   });
 
   it("simulates without signing and decodes the simulation retval", async () => {
-    // No wallet connected -> falls back to placeholder source.
+    // Public reads explicitly use an unsigned placeholder, regardless of wallet state.
     isAllowedMock.mockResolvedValue({ isAllowed: false });
     getAddressMock.mockResolvedValue({ address: null, error: "not allowed" });
 
@@ -121,6 +126,9 @@ describe("callContract read-only simulation path", () => {
 
     expect(result).toEqual({ status: "SUCCESS", data: 42 });
     expect(simulateTransaction).toHaveBeenCalledTimes(1);
+    expect(isAllowedMock).not.toHaveBeenCalled();
+    expect(getNetworkMock).not.toHaveBeenCalled();
+    expect(getAccount).not.toHaveBeenCalled();
 
     // No signing or sending should happen on a read-only path.
     expect(signTransactionSpy).not.toHaveBeenCalled();
@@ -169,21 +177,53 @@ describe("callContract read-only simulation path", () => {
     expect(signTransactionSpy).not.toHaveBeenCalled();
   });
 
-  it("uses the wallet's account as the simulation source when one is connected", async () => {
+  it.each(["admin_get_job_count", "future_source_sensitive_query"])(
+    "rejects %s without wallet context before any RPC",
+    async (method) => {
+      isAllowedMock.mockResolvedValue({ isAllowed: false });
+      await expect(callContract("CCONTRACT", method, [], { readOnly: true }))
+        .rejects.toThrow("Connect Freighter before calling contract.");
+      expect(getAccount).not.toHaveBeenCalled();
+      expect(simulateTransaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a mismatched wallet network before an account-scoped simulation", async () => {
     isAllowedMock.mockResolvedValue({ isAllowed: true });
-    getAddressMock.mockResolvedValue({ address: "GWALLET", error: undefined });
+    getAddressMock.mockResolvedValue({ address: "GWALLET" });
+    getNetworkMock.mockResolvedValue({ network: "PUBLIC" });
+    await expect(callContract("CCONTRACT", "admin_get_job_count", [], { readOnly: true }))
+      .rejects.toThrow("Switch your wallet to the selected network");
+    expect(getAccount).not.toHaveBeenCalled();
+    expect(simulateTransaction).not.toHaveBeenCalled();
+    expect(signTransactionSpy).not.toHaveBeenCalled();
+  });
+
+  it("requires the connected account as the admin query source", async () => {
+    isAllowedMock.mockResolvedValue({ isAllowed: true });
+    getAddressMock.mockResolvedValue({ address: "GWALLET" });
+    const { nativeToScVal } = await import("../lib/stellar");
+    await expect(callContract(
+      "CCONTRACT", "admin_get_job_count",
+      [nativeToScVal("GDIFFERENT")], { readOnly: true },
+    )).rejects.toThrow("Use the connected account");
+    expect(simulateTransaction).not.toHaveBeenCalled();
+  });
+
+  it("uses the connected account to simulate its admin read, without ever signing", async () => {
+    isAllowedMock.mockResolvedValue({ isAllowed: true });
+    getAddressMock.mockResolvedValue({ address: "GWALLET" });
     getAccount.mockResolvedValue(new FakeAccount("GWALLET", "0"));
+    simulateTransaction.mockResolvedValue({ result: { retval: { __decoded: 12 } } });
+    const { nativeToScVal } = await import("../lib/stellar");
 
-    simulateTransaction.mockResolvedValue({
-      result: { retval: { __decoded: "value" } },
-    });
-
-    const result = await callContract("CCONTRACT", "get_job", [], {
-      readOnly: true,
-    });
+    const result = await callContract(
+      "CCONTRACT", "admin_get_job_count", [nativeToScVal("GWALLET")], { readOnly: true },
+    );
 
     expect(getAccount).toHaveBeenCalledWith("GWALLET");
-    expect(result).toEqual({ status: "SUCCESS", data: "value" });
+    expect(result).toEqual({ status: "SUCCESS", data: 12 });
     expect(signTransactionSpy).not.toHaveBeenCalled();
+    expect(sendTransaction).not.toHaveBeenCalled();
   });
 });
