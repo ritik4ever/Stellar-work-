@@ -41,16 +41,7 @@ import {
   type RetryConfig,
 } from "./contract-retry";
 
-function getActiveNetwork(): StellarNetwork {
-  if (typeof window !== "undefined") {
-    return getPersistedNetwork();
-  }
-  const envNetwork = process.env.NEXT_PUBLIC_NETWORK;
-  if (envNetwork === "mainnet" || envNetwork === "testnet" || envNetwork === "futurenet") {
-    return envNetwork;
-  }
-  return "testnet";
-}
+const getActiveNetwork = getPersistedNetwork;
 
 const getRpcUrl = () => getNetworkConfig(getActiveNetwork()).rpcUrl;
 
@@ -118,8 +109,8 @@ export function getConfiguredNetwork(): StellarNetwork | null {
 
 const getNetworkPassphrase = () => getNetworkConfig(getActiveNetwork()).passphrase;
 
-export const getNetwork = (): StellarNetwork =>
-  getConfiguredNetwork() ?? "testnet";
+/** The active network used by RPC, Horizon, passphrase and contract links. */
+export const getNetwork = getActiveNetwork;
 
 const DEFAULT_POLL_TIMEOUT = 30000;
 const DEFAULT_POLL_INTERVAL = 3000;
@@ -225,6 +216,7 @@ export async function callContract(
   const operationLabel = `callContract(${contractId.slice(0, 8)}…, ${method})`;
   const network = getActiveNetwork();
   const startedAt = Date.now();
+  const callType = options?.readOnly ? "read" : "write";
 
   return Sentry.startSpan(
     {
@@ -237,7 +229,7 @@ export async function callContract(
         "stellar.contract_id": contractId.slice(0, 8) + "…",
         "stellar.method": method,
         "stellar.network": network,
-        "stellar.call_type": options?.readOnly ? "read" : "write",
+        "stellar.call_type": callType,
       },
     },
     async (span) => {
@@ -252,9 +244,7 @@ export async function callContract(
           "stellar.duration_ms": Date.now() - startedAt,
         });
 
-        if (!options?.readOnly) {
-          reportContractTx(method, outcome, network, Date.now() - startedAt);
-        }
+        reportContractTx(method, outcome, network, Date.now() - startedAt, callType);
         return result;
       } catch (error) {
         const kind = classifyError(error);
@@ -267,9 +257,7 @@ export async function callContract(
         span.setStatus({ code: 2 /* ERROR */ });
 
         reportRpcError(kind, network);
-        if (!options?.readOnly) {
-          reportContractTx(method, "error", network, Date.now() - startedAt);
-        }
+        reportContractTx(method, "error", network, Date.now() - startedAt, callType);
         throw error;
       }
     },
@@ -307,7 +295,21 @@ async function simulateReadContract(
   }
 
   if (!rpc.Api.isSimulationSuccess(simulation)) {
-    return { status: "ERROR", errorResult: "Simulation failed" };
+    const metadata = simulation && typeof simulation === "object"
+      ? simulation as unknown as Record<string, unknown>
+      : {};
+    const restoreRequired = metadata.restorePreamble != null;
+    const latestLedger = metadata.latestLedger;
+    const ledger = typeof latestLedger === "number" && Number.isSafeInteger(latestLedger) && latestLedger > 0
+      ? ` (ledger ${latestLedger})`
+      : "";
+    // Do not expose raw SDK results, authorization XDR, inputs, or diagnostic events.
+    return {
+      status: "ERROR",
+      errorResult: restoreRequired
+        ? `Simulation requires restoration of archived contract state${ledger}.`
+        : `Simulation returned an unexpected response without a result${ledger}.`,
+    };
   }
   const retval = simulation.result?.retval;
   if (!retval) {
@@ -416,6 +418,12 @@ async function submitWriteContract(
     }
 
     const sent = await server.sendTransaction(signedTx);
+
+  if (sent?.status !== "ERROR" && (typeof sent?.hash !== "string" || !sent.hash.trim())) {
+    // The RPC may have accepted the write. Don't throw a retryable exception,
+    // poll without a hash, or record an interaction that can't be verified.
+    return { status: "ERROR", errorResult: "Invalid submit response: missing transaction hash. Check transaction history before retrying." };
+  }
 
   if (sent.hash) {
     recordRecentContractInteraction({

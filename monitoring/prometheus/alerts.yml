@@ -30,9 +30,9 @@ groups:
       - alert: ContractTxFailureRateHigh
         expr: |
           (
-            sum(rate(stellarwork_contract_tx_total{outcome="error"}[10m]))
+            sum(rate(stellarwork_contract_tx_total{outcome="error",call_type!="read"}[10m]))
             /
-            clamp_min(sum(rate(stellarwork_contract_tx_total[10m])), 0.001)
+            clamp_min(sum(rate(stellarwork_contract_tx_total{call_type!="read"}[10m])), 0.001)
           ) > 0.1
         for: 10m
         labels:
@@ -49,7 +49,7 @@ groups:
         expr: |
           histogram_quantile(
             0.95,
-            sum by (le) (rate(stellarwork_contract_tx_duration_milliseconds_bucket[10m]))
+            sum by (le) (rate(stellarwork_contract_tx_duration_milliseconds_bucket{call_type!="read"}[10m]))
           ) > 20000
         for: 15m
         labels:

@@ -52,47 +52,38 @@ const NETWORK_CONFIGS: Record<StellarNetwork, NetworkConfig> = {
 
 const STORAGE_KEY = "stellarwork:selected-network";
 
-export function getDefaultNetwork(): StellarNetwork {
-  const envNetwork = process.env.NEXT_PUBLIC_NETWORK;
-  if (envNetwork === "mainnet" || envNetwork === "testnet" || envNetwork === "futurenet") {
-    return envNetwork;
-  }
-  return "testnet";
+const FALLBACK_NETWORK: StellarNetwork = "testnet";
+
+function isStellarNetwork(value: string | null | undefined): value is StellarNetwork {
+  return value === "testnet" || value === "futurenet" || value === "mainnet";
 }
 
-export function getPersistedNetwork(): StellarNetwork {
-  if (typeof window === "undefined") return getDefaultNetwork();
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === "testnet" || stored === "futurenet" || stored === "mainnet") {
-      return stored;
-    }
-  } catch {
-    // localStorage unavailable
-  }
-  return getDefaultNetwork();
-}
-
-/**
- * Returns only an explicitly configured network — persisted user choice or
- * NEXT_PUBLIC_NETWORK — falling back to null when neither is set.
- */
-export function getExplicitNetwork(): StellarNetwork | null {
-  if (typeof window !== "undefined") {
+function resolveNetwork(allowBrowserSelection: boolean): StellarNetwork | null {
+  if (allowBrowserSelection && typeof window !== "undefined") {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored === "testnet" || stored === "futurenet" || stored === "mainnet") {
-        return stored;
-      }
+      const stored = window.localStorage.getItem(STORAGE_KEY);
+      if (isStellarNetwork(stored)) return stored;
     } catch {
-      // localStorage unavailable
+      // Storage can be disabled. Use the deployment configuration instead.
     }
   }
-  const envNetwork = process.env.NEXT_PUBLIC_NETWORK;
-  if (envNetwork === "mainnet" || envNetwork === "testnet" || envNetwork === "futurenet") {
-    return envNetwork;
-  }
-  return null;
+  const configured = process.env.NEXT_PUBLIC_NETWORK;
+  return isStellarNetwork(configured) ? configured : null;
+}
+
+/** SSR/hydration default: use deployment config, never browser storage. */
+export function getDefaultNetwork(): StellarNetwork {
+  return resolveNetwork(false) ?? FALLBACK_NETWORK;
+}
+
+/** Active RPC network. Browser selection > deployment config > testnet. */
+export function getPersistedNetwork(): StellarNetwork {
+  return resolveNetwork(true) ?? FALLBACK_NETWORK;
+}
+
+/** No implicit default: null means neither deployment nor browser configured a network. */
+export function getExplicitNetwork(): StellarNetwork | null {
+  return resolveNetwork(true);
 }
 
 export function persistNetwork(network: StellarNetwork): void {

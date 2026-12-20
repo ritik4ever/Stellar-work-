@@ -57,8 +57,8 @@ browser ──POST /api/metrics──▶ Next.js server (in-memory registry)
 | `stellarwork_web_vital_milliseconds` | histogram | `metric` (`lcp`/`inp`/`fcp`/`ttfb`), `path` | Core Web Vitals from real users |
 | `stellarwork_layout_shift_score` | histogram | `path` | Cumulative Layout Shift (unitless) |
 | `stellarwork_page_views_total` | counter | `path` | Client-side navigations |
-| `stellarwork_contract_tx_total` | counter | `method`, `outcome`, `network` | Soroban invocations by outcome |
-| `stellarwork_contract_tx_duration_milliseconds` | histogram | `method`, `network` | End-to-end invocation latency |
+| `stellarwork_contract_tx_total` | counter | `call_type`, `method`, `outcome`, `network` | Soroban reads and writes by outcome |
+| `stellarwork_contract_tx_duration_milliseconds` | histogram | `call_type`, `method`, `network` | End-to-end call latency |
 | `stellarwork_rpc_errors_total` | counter | `kind`, `network` | Stellar RPC failures by coarse kind |
 | `stellarwork_client_errors_total` | counter | `kind`, `path` | Unhandled frontend errors |
 | `stellarwork_csp_violations_total` | counter | `directive`, `blocked_uri`, `document_uri` | CSP violations reported via `/api/csp-report` |
@@ -75,8 +75,8 @@ browser-supplied labels cannot grow memory without bound.
 
 ```promql
 # Contract transaction success rate over the last hour
-sum(rate(stellarwork_contract_tx_total{outcome="success"}[1h]))
-  / clamp_min(sum(rate(stellarwork_contract_tx_total[1h])), 0.001)
+sum(rate(stellarwork_contract_tx_total{outcome="success",call_type!="read"}[1h]))
+  / clamp_min(sum(rate(stellarwork_contract_tx_total{call_type!="read"}[1h])), 0.001)
 
 # p75 LCP (Core Web Vitals threshold: 2500ms)
 histogram_quantile(0.75,
@@ -84,7 +84,7 @@ histogram_quantile(0.75,
 
 # Slowest contract methods at p95
 topk(5, histogram_quantile(0.95,
-  sum by (le, method) (rate(stellarwork_contract_tx_duration_milliseconds_bucket[30m]))))
+  sum by (le, method, call_type) (rate(stellarwork_contract_tx_duration_milliseconds_bucket[30m]))))
 ```
 
 ## Alerts

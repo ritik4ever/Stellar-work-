@@ -78,6 +78,7 @@ function ingest(sample: Sample) {
         outcome,
         network,
         num(sample.durationMs) ?? undefined,
+        sample.callType === "read" ? "read" : "write",
       );
       return;
     }
