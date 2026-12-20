@@ -229,25 +229,71 @@ export interface QueuedWrite {
   lastError: string;
 }
 
+const MAX_FAILED_WRITES = 10;
+const MAX_FAILED_WRITE_BYTES = 64 * 1024;
+export const FAILED_WRITE_QUEUE_ERROR_EVENT = "stellarwork:failed-write-queue-error";
+
+export class FailedWriteQueueError extends Error {
+  constructor(public readonly reason: "read" | "write" | "oversized", cause?: unknown) {
+    super("Could not persist the failed contract write", { cause });
+    this.name = "FailedWriteQueueError";
+  }
+}
+
+function queueError(reason: FailedWriteQueueError["reason"], cause?: unknown) {
+  const error = new FailedWriteQueueError(reason, cause);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(FAILED_WRITE_QUEUE_ERROR_EVENT, { detail: { reason } }));
+  }
+  return error;
+}
+
+function queueBytes(json: string): number {
+  return new TextEncoder().encode(json).byteLength;
+}
+
+function readQueue(): QueuedWrite[] {
+  const raw = localStorage.getItem(QUEUE_KEY);
+  if (!raw) return [];
+  if (raw.length > MAX_FAILED_WRITE_BYTES || queueBytes(raw) > MAX_FAILED_WRITE_BYTES) {
+    throw queueError("oversized");
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new TypeError("Unexpected failed-write queue format");
+  return parsed.filter(
+    (entry): entry is QueuedWrite =>
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as QueuedWrite).id === "string" &&
+      typeof (entry as QueuedWrite).contractId === "string" &&
+      typeof (entry as QueuedWrite).method === "string" &&
+      Array.isArray((entry as QueuedWrite).argsXdr) &&
+      (entry as QueuedWrite).argsXdr.every((arg) => typeof arg === "string"),
+  ).slice(0, MAX_FAILED_WRITES);
+}
+
 export function loadFailedWriteQueue(): QueuedWrite[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = localStorage.getItem(QUEUE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is QueuedWrite =>
-        typeof entry === "object" &&
-        entry !== null &&
-        typeof (entry as QueuedWrite).id === "string" &&
-        typeof (entry as QueuedWrite).contractId === "string" &&
-        typeof (entry as QueuedWrite).method === "string" &&
-        Array.isArray((entry as QueuedWrite).argsXdr),
-    );
-  } catch {
+    return readQueue();
+  } catch (error) {
+    if (!(error instanceof FailedWriteQueueError)) queueError("read", error);
     return [];
   }
+}
+
+function saveQueue(queue: QueuedWrite[]): void {
+  let next = queue.slice(0, MAX_FAILED_WRITES);
+  while (queueBytes(JSON.stringify(next)) > MAX_FAILED_WRITE_BYTES) {
+    if (next.length <= 1) throw queueError("oversized");
+    next = next.slice(0, -1);
+  }
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+  } catch (error) {
+    throw queueError("write", error);
+  }
+  emitQueueUpdated();
 }
 
 function emitQueueUpdated(): void {
@@ -262,7 +308,7 @@ export function enqueueFailedWrite(
   lastError: string,
 ): QueuedWrite | null {
   const config = getRetryConfig();
-  if (!config.queueFailedWrites) return null;
+  if (!config.queueFailedWrites || typeof window === "undefined") return null;
 
   const entry: QueuedWrite = {
     id: `${Date.now()}-${method}`,
@@ -273,22 +319,34 @@ export function enqueueFailedWrite(
     lastError,
   };
 
-  const queue = loadFailedWriteQueue();
-  const next = [entry, ...queue.filter((q) => q.id !== entry.id)].slice(0, 10);
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
-  emitQueueUpdated();
+  let queue: QueuedWrite[];
+  try {
+    queue = readQueue();
+  } catch (error) {
+    throw error instanceof FailedWriteQueueError ? error : queueError("read", error);
+  }
+  saveQueue([entry, ...queue.filter((q) => q.id !== entry.id)]);
   return entry;
 }
 
 export function removeQueuedWrite(id: string): void {
-  const next = loadFailedWriteQueue().filter((q) => q.id !== id);
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
-  emitQueueUpdated();
+  if (typeof window === "undefined") return;
+  let queue: QueuedWrite[];
+  try {
+    queue = readQueue();
+  } catch (error) {
+    throw error instanceof FailedWriteQueueError ? error : queueError("read", error);
+  }
+  saveQueue(queue.filter((q) => q.id !== id));
 }
 
 export function clearFailedWriteQueue(): void {
   if (typeof window === "undefined") return;
-  localStorage.removeItem(QUEUE_KEY);
+  try {
+    localStorage.removeItem(QUEUE_KEY);
+  } catch (error) {
+    throw queueError("write", error);
+  }
   emitQueueUpdated();
 }
 
@@ -388,12 +446,18 @@ export async function withContractRetry<T>(
         options?.method &&
         options?.args
       ) {
-        enqueueFailedWrite(
-          options.contractId,
-          options.method,
-          options.args,
-          err instanceof Error ? err.message : String(err),
-        );
+        try {
+          enqueueFailedWrite(
+            options.contractId,
+            options.method,
+            options.args,
+            err instanceof Error ? err.message : String(err),
+          );
+        } catch (queueFailure) {
+          // Report queue persistence separately; do not replace the operation error.
+          if (!(queueFailure instanceof FailedWriteQueueError)) throw queueFailure;
+          console.warn("[Stellar] Could not save failed write", queueFailure.reason);
+        }
       }
 
       console.error(

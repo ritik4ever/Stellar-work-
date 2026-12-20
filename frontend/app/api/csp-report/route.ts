@@ -6,9 +6,13 @@ export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_LOG_FIELD_LENGTH = 200;
 
-/** Simple in-memory sliding-window rate limiter per client IP */
+/**
+ * Best-effort, per-process fixed-window limiter. A shared ingress limiter is
+ * required to enforce a quota across replicas (see docs/MONITORING.md).
+ */
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS_PER_WINDOW = 120;
+const MAX_TRACKED_CLIENTS = 1000;
 const clientRequestMap = new Map<string, { count: number; resetAt: number }>();
 
 function truncateLogField(value: string): string {
@@ -26,17 +30,19 @@ function isRateLimited(clientIp: string): boolean {
   const now = Date.now();
   const entry = clientRequestMap.get(clientIp);
 
-  if (!entry || now > entry.resetAt) {
+  if (!entry || now >= entry.resetAt) {
+    if (entry) clientRequestMap.delete(clientIp);
+    if (clientRequestMap.size >= MAX_TRACKED_CLIENTS) {
+      for (const [ip, state] of clientRequestMap) {
+        if (now >= state.resetAt) clientRequestMap.delete(ip);
+      }
+      // Bound memory under load without evicting active clients' counters.
+      if (clientRequestMap.size >= MAX_TRACKED_CLIENTS) return true;
+    }
     clientRequestMap.set(clientIp, {
       count: 1,
       resetAt: now + RATE_LIMIT_WINDOW_MS,
     });
-    // Cleanup expired entries when map gets large
-    if (clientRequestMap.size > 1000) {
-      for (const [ip, e] of clientRequestMap.entries()) {
-        if (now > e.resetAt) clientRequestMap.delete(ip);
-      }
-    }
     return false;
   }
 
