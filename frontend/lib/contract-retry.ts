@@ -1,6 +1,7 @@
 "use client";
 
 import { xdr } from "@stellar/stellar-sdk";
+import { getPersistedNetwork, type StellarNetwork } from "./network-config";
 
 // ─── Events ───────────────────────────────────────────────────────────────────
 
@@ -225,6 +226,7 @@ export interface QueuedWrite {
   contractId: string;
   method: string;
   argsXdr: string[];
+  network?: StellarNetwork; // Entries saved before network scoping cannot be retried.
   timestamp: number;
   lastError: string;
 }
@@ -260,21 +262,26 @@ export function enqueueFailedWrite(
   method: string,
   args: xdr.ScVal[],
   lastError: string,
+  network = getPersistedNetwork(),
 ): QueuedWrite | null {
   const config = getRetryConfig();
   if (!config.queueFailedWrites) return null;
 
-  const entry: QueuedWrite = {
-    id: `${Date.now()}-${method}`,
-    contractId,
-    method,
-    argsXdr: args.map((arg) => arg.toXDR("base64")),
-    timestamp: Date.now(),
-    lastError,
-  };
-
+  const argsXdr = args.map((arg) => arg.toXDR("base64"));
   const queue = loadFailedWriteQueue();
-  const next = [entry, ...queue.filter((q) => q.id !== entry.id)].slice(0, 10);
+  const dedupeKey = JSON.stringify([network, contractId, method, argsXdr]);
+  const matches = (item: QueuedWrite) =>
+    JSON.stringify([item.network, item.contractId, item.method, item.argsXdr]) === dedupeKey;
+  const previous = queue.find(matches);
+  const timestamp = Date.now();
+  let id = previous?.id ?? `${timestamp}-${method}`;
+  if (!previous) {
+    let suffix = 1;
+    while (queue.some((item) => item.id === id)) id = `${timestamp}-${method}-${suffix++}`;
+  }
+
+  const entry: QueuedWrite = { id, contractId, method, argsXdr, network, timestamp, lastError };
+  const next = [entry, ...queue.filter((item) => !matches(item))].slice(0, 10);
   localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
   emitQueueUpdated();
   return entry;
@@ -322,6 +329,7 @@ export async function withContractRetry<T>(
     contractId?: string;
     method?: string;
     args?: xdr.ScVal[];
+    network?: StellarNetwork;
   },
 ): Promise<T> {
   if (isCircuitOpen()) {
@@ -393,6 +401,7 @@ export async function withContractRetry<T>(
           options.method,
           options.args,
           err instanceof Error ? err.message : String(err),
+          options.network,
         );
       }
 

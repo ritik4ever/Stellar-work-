@@ -3,6 +3,16 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WalletProvider, useWallet } from "@/lib/wallet-context";
 
+const ADDRESS = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7";
+const OTHER_ADDRESS = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
+const ACCOUNT_KEY = "stellarwork:last-connected-account";
+const AUTO_KEY = "stellarwork:wallet-auto-reconnect";
+
+function optIn(address = ADDRESS, savedAt = Date.now()) {
+  localStorage.setItem(AUTO_KEY, "true");
+  localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ address, savedAt }));
+}
+
 const mockConnectWallet = vi.fn();
 const mockGetPublicKey = vi.fn();
 const mockGetWalletNetwork = vi.fn();
@@ -65,8 +75,8 @@ describe("WalletProvider", () => {
   });
 
   it("propagates provider state to consumers when auto-reconnect is enabled", async () => {
-    localStorage.setItem("stellarwork:wallet-auto-reconnect", "true");
-    mockGetPublicKey.mockResolvedValue("GINITIALWALLET");
+    optIn();
+    mockGetPublicKey.mockResolvedValue(ADDRESS);
 
     render(
       <WalletProvider>
@@ -75,14 +85,12 @@ describe("WalletProvider", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId("wallet")).toHaveTextContent("GINITIALWALLET"),
+      expect(screen.getByTestId("wallet")).toHaveTextContent(ADDRESS),
     );
     await waitFor(() =>
       expect(screen.getByTestId("wallet-network")).toHaveTextContent("testnet"),
     );
-    expect(localStorage.getItem("stellarwork:last-connected-account")).toBe(
-      "GINITIALWALLET",
-    );
+    expect(JSON.parse(localStorage.getItem(ACCOUNT_KEY)!).address).toBe(ADDRESS);
   });
 
   it("skips auto-reconnect after an explicit disconnect", async () => {
@@ -102,11 +110,7 @@ describe("WalletProvider", () => {
   });
 
   it("clears stale persistence when Freighter no longer allows access", async () => {
-    localStorage.setItem("stellarwork:wallet-auto-reconnect", "true");
-    localStorage.setItem(
-      "stellarwork:last-connected-account",
-      "GSTALEWALLET",
-    );
+    optIn();
     mockGetPublicKey.mockResolvedValue(null);
 
     render(
@@ -118,15 +122,28 @@ describe("WalletProvider", () => {
     await waitFor(() =>
       expect(screen.getByTestId("wallet")).toHaveTextContent("none"),
     );
-    expect(localStorage.getItem("stellarwork:last-connected-account")).toBeNull();
-    expect(localStorage.getItem("stellarwork:wallet-auto-reconnect")).toBe(
-      "false",
-    );
+    await waitFor(() => expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull());
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
+  });
+
+  it("clears expired consent without asking the wallet to reconnect", () => {
+    optIn(ADDRESS, Date.now() - 25 * 60 * 60 * 1000);
+    render(<WalletProvider><WalletProbe /></WalletProvider>);
+    expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull();
+    expect(mockGetPublicKey).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-connect a different account than the one that opted in", async () => {
+    optIn();
+    mockGetPublicKey.mockResolvedValue(OTHER_ADDRESS);
+    render(<WalletProvider><WalletProbe /></WalletProvider>);
+    await waitFor(() => expect(localStorage.getItem(ACCOUNT_KEY)).toBeNull());
+    expect(screen.getByTestId("wallet")).toHaveTextContent("none");
   });
 
   it("handles connect and disconnect behavior", async () => {
     mockGetPublicKey.mockResolvedValue(null);
-    mockConnectWallet.mockResolvedValue("GCONNECTEDWALLET");
+    mockConnectWallet.mockResolvedValue(ADDRESS);
 
     render(
       <WalletProvider>
@@ -138,7 +155,7 @@ describe("WalletProvider", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "connect" }));
     await waitFor(() =>
-      expect(screen.getByTestId("wallet")).toHaveTextContent("GCONNECTEDWALLET"),
+      expect(screen.getByTestId("wallet")).toHaveTextContent(ADDRESS),
     );
     expect(localStorage.getItem("stellarwork:wallet-auto-reconnect")).toBe(
       "true",
@@ -150,9 +167,7 @@ describe("WalletProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "disconnect" }));
     expect(screen.getByTestId("wallet")).toHaveTextContent("none");
     expect(screen.getByTestId("wallet-network")).toHaveTextContent("none");
-    expect(localStorage.getItem("stellarwork:wallet-auto-reconnect")).toBe(
-      "false",
-    );
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
     expect(localStorage.getItem("stellarwork:last-connected-account")).toBeNull();
   });
 

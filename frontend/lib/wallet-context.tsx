@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslations } from "next-intl";
+import { StrKey } from "@stellar/stellar-sdk";
 import {
   connectWallet as stellarConnectWallet,
   getPublicKey,
@@ -28,6 +29,7 @@ import { checkConnectionRateLimit, recordConnectionSuccess, recordConnectionFail
 const LAST_ACCOUNT_KEY = "stellarwork:last-connected-account";
 const WALLET_AUTO_RECONNECT_KEY = "stellarwork:wallet-auto-reconnect";
 const JOB_CACHE_PREFIX = "job-desc:";
+const WALLET_RECONNECT_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface WalletContextType {
   wallet: string | null;
@@ -87,38 +89,48 @@ function clearWalletData() {
   }
 }
 
-/** Persist the last-connected address so we can auto-reconnect on mount. */
-function persistLastAccount(address: string | null) {
-  if (typeof window === "undefined") return;
-  if (address) {
-    localStorage.setItem(LAST_ACCOUNT_KEY, address);
-  } else {
-    localStorage.removeItem(LAST_ACCOUNT_KEY);
+/** Reconnect metadata is not a wallet credential; verify it with Freighter on restore. */
+function persistLastAccount(address: string) {
+  if (typeof window === "undefined" || !StrKey.isValidEd25519PublicKey(address)) return;
+  try {
+    localStorage.setItem(LAST_ACCOUNT_KEY, JSON.stringify({ address, savedAt: Date.now() }));
+    localStorage.setItem(WALLET_AUTO_RECONNECT_KEY, "true");
+  } catch {
+    // Explicit connection continues to work with storage disabled.
   }
 }
 
-function getLastConnectedAccount(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(LAST_ACCOUNT_KEY);
-}
-
-function getAutoReconnectPreference(): boolean {
-  if (typeof window === "undefined") return false;
-  const stored = localStorage.getItem(WALLET_AUTO_RECONNECT_KEY);
-  if (stored === "true") return true;
-  if (stored === "false") return false;
-  // Migrate existing sessions that stored an address before the flag existed.
-  return getLastConnectedAccount() !== null;
-}
-
-function setAutoReconnectPreference(connected: boolean) {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(WALLET_AUTO_RECONNECT_KEY, connected ? "true" : "false");
-}
-
 function clearPersistedWalletSession() {
-  persistLastAccount(null);
-  setAutoReconnectPreference(false);
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(LAST_ACCOUNT_KEY);
+    localStorage.removeItem(WALLET_AUTO_RECONNECT_KEY);
+  } catch {
+    // Reconnect is unavailable when storage is inaccessible.
+  }
+}
+
+function getReconnectAccount(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_ACCOUNT_KEY);
+    const optedIn = localStorage.getItem(WALLET_AUTO_RECONNECT_KEY) === "true";
+    if (raw && optedIn) {
+      const entry = JSON.parse(raw);
+      const now = Date.now();
+      if (
+        typeof entry?.address === "string" && StrKey.isValidEd25519PublicKey(entry.address) &&
+        Number.isSafeInteger(entry.savedAt) && entry.savedAt > 0 &&
+        entry.savedAt <= now && now - entry.savedAt < WALLET_RECONNECT_TTL_MS
+      ) {
+        return entry.address;
+      }
+    }
+  } catch {
+    // Legacy raw addresses, malformed entries, and blocked storage cannot restore a session.
+  }
+  clearPersistedWalletSession();
+  return null;
 }
 
 export function WalletProvider({ children }: { children: ReactNode }) {
@@ -133,23 +145,23 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setWalletNetwork(nextNetwork);
   }, []);
 
-  // On mount: restore last session when the user opted in to auto-reconnect.
+  // A different account or expired/revoked consent requires an explicit reconnect.
   useEffect(() => {
-    if (!getAutoReconnectPreference()) {
-      return;
-    }
-
-    getPublicKey().then(async (key) => {
-      if (key) {
-        setWallet(key);
-        persistLastAccount(key);
-        await refreshWalletNetwork();
+    const expected = getReconnectAccount();
+    if (!expected) return;
+    let cancelled = false;
+    void getPublicKey().then(async (key) => {
+      if (cancelled) return;
+      if (key !== expected) {
+        clearPersistedWalletSession();
         return;
       }
-
-      // Freighter permission was revoked or the extension is unavailable.
-      clearPersistedWalletSession();
+      setWallet(key);
+      await refreshWalletNetwork();
+    }).catch(() => {
+      if (!cancelled) clearPersistedWalletSession();
     });
+    return () => { cancelled = true; };
   }, [refreshWalletNetwork]);
 
   useEffect(() => {
@@ -160,7 +172,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refreshWalletNetwork();
     return watchWalletNetworkChanges(({ address, network }) => {
-      if (address) {
+      if (address && address !== wallet) {
+        clearWalletData();
         setWallet(address);
         persistLastAccount(address);
       }
@@ -242,7 +255,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     const key = await connectPromiseRef.current;
     setWallet(key);
     persistLastAccount(key);
-    setAutoReconnectPreference(true);
     await refreshWalletNetwork();
   }, [wallet, refreshWalletNetwork]);
 
@@ -259,8 +271,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   const declineLegal = useCallback(() => {
     setShowLegalModal(false);
-    setWallet(null);
-  }, []);
+    disconnectWallet();
+  }, [disconnectWallet]);
   /**
    * Switch to a different Freighter account.
    * Triggers Freighter's account selection, clears job cache, then updates state.
@@ -277,7 +289,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         clearWalletData();
         setWallet(newKey);
         persistLastAccount(newKey);
-        setAutoReconnectPreference(true);
       }
       await refreshWalletNetwork();
     } catch (err) {

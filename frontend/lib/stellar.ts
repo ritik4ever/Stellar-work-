@@ -190,6 +190,10 @@ export async function retryQueuedWrites(): Promise<{ succeeded: number; failed: 
   let failed = 0;
 
   for (const item of queue) {
+    if (!item.network || item.network !== getActiveNetwork()) {
+      failed += 1;
+      continue;
+    }
     try {
       const args = decodeQueuedArgs(item.argsXdr);
       const result = await callContract(item.contractId, item.method, args);
@@ -222,7 +226,6 @@ export async function callContract(
   args: xdr.ScVal[],
   options?: { readOnly?: boolean; pollTimeout?: number },
 ): Promise<TransactionResult> {
-  const operationLabel = `callContract(${contractId.slice(0, 8)}…, ${method})`;
   const network = getActiveNetwork();
   const startedAt = Date.now();
 
@@ -479,7 +482,7 @@ async function submitWriteContract(
             } else {
               errorResult = `Transaction failed: ${code}`;
             }
-          } catch (e) {
+          } catch {
             // ignore
           }
         }
@@ -519,7 +522,7 @@ async function invokeContract(
   return withContractRetry(
     () => submitWriteContract(contractId, method, args, options),
     operationLabel,
-    { readOnly: false, contractId, method, args },
+    { readOnly: false, contractId, method, args, network: getActiveNetwork() },
   );
 }
 

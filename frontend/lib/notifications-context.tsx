@@ -10,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { captureMessage } from "@sentry/nextjs";
 import type { Notification, NotificationEvent, NotificationPreferences, JobStatus } from "@/lib/types";
 
 const STORAGE_KEY = "stellarwork:notifications";
@@ -19,6 +20,7 @@ const POLL_INTERVAL = 30000;
 type NotificationContextValue = {
   notifications: Notification[];
   unreadCount: number;
+  persistenceUnavailable: boolean;
   addNotification: (event: NotificationEvent, jobId: number, message: string) => void;
   markAsSeen: (id: string) => void;
   markAllAsSeen: () => void;
@@ -51,45 +53,44 @@ function isValidNotification(v: unknown): v is Notification {
   );
 }
 
-function loadNotifications(): Notification[] {
-  if (typeof window === "undefined") return [];
+function loadStored<T>(key: string, fallback: T, parse: (value: unknown) => T): {
+  value: T; failed: boolean;
+} {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidNotification);
+    const raw = localStorage.getItem(key);
+    return { value: raw === null ? fallback : parse(JSON.parse(raw)), failed: false };
   } catch {
-    return [];
+    return { value: fallback, failed: true };
   }
 }
 
-function loadPreferences(): NotificationPreferences {
-  if (typeof window === "undefined") return DEFAULT_PREFS;
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
-    return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
-  } catch {
-    return DEFAULT_PREFS;
+function readNotifications(parsed: unknown): Notification[] {
+  if (!Array.isArray(parsed) || !parsed.every(isValidNotification)) {
+    throw new Error("Invalid saved notifications");
   }
+  return parsed;
 }
 
-function saveNotifications(notifications: Notification[]) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(notifications));
-  } catch {
-    // Storage full - ignore
+function readPreferences(parsed: unknown): NotificationPreferences {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid saved notification preferences");
   }
+  const preferences = { ...DEFAULT_PREFS };
+  for (const key of Object.keys(preferences) as NotificationEvent[]) {
+    const value = (parsed as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") throw new Error("Invalid saved notification preference");
+    preferences[key] = value;
+  }
+  return preferences;
 }
 
-function savePreferences(prefs: NotificationPreferences) {
-  if (typeof window === "undefined") return;
+function saveStored<T>(key: string, value: T): boolean {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Storage full - ignore
+    return false;
   }
 }
 
@@ -118,22 +119,53 @@ export const STATUS_TO_EVENT: Record<JobStatus, NotificationEvent | null> = {
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [preferences, setPreferences] = useState<NotificationPreferences>(DEFAULT_PREFS);
+  const [notificationsUnavailable, setNotificationsUnavailable] = useState(false);
+  const [preferencesUnavailable, setPreferencesUnavailable] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const lastNotes = useRef<Notification[] | null>(null);
+  const lastPrefs = useRef<NotificationPreferences | null>(null);
+  const reported = useRef(false);
+  const persistenceUnavailable = notificationsUnavailable || preferencesUnavailable;
   const [trackedJobs, setTrackedJobs] = useState<Map<number, JobStatus>>(new Map());
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const prevTrackedRef = useRef<string>("");
 
   useEffect(() => {
-    setNotifications(loadNotifications());
-    setPreferences(loadPreferences());
+    const notes = loadStored<Notification[]>(STORAGE_KEY, [], readNotifications);
+    const prefs = loadStored(PREFS_KEY, DEFAULT_PREFS, readPreferences);
+    // Initial state is not a user edit; never overwrite storage during hydration.
+    lastNotes.current = notes.value;
+    lastPrefs.current = prefs.value;
+    // Browser storage is deliberately read after mount to preserve the SSR snapshot.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNotifications(notes.value);
+    setPreferences(prefs.value);
+    setNotificationsUnavailable(notes.failed);
+    setPreferencesUnavailable(prefs.failed);
+    setHydrated(true);
   }, []);
 
   useEffect(() => {
-    saveNotifications(notifications);
-  }, [notifications]);
+    if (!hydrated || lastNotes.current === notifications) return;
+    lastNotes.current = notifications;
+    const failed = !saveStored(STORAGE_KEY, notifications);
+    queueMicrotask(() => setNotificationsUnavailable(failed));
+  }, [hydrated, notifications]);
 
   useEffect(() => {
-    savePreferences(preferences);
-  }, [preferences]);
+    if (!hydrated || lastPrefs.current === preferences) return;
+    lastPrefs.current = preferences;
+    const failed = !saveStored(PREFS_KEY, preferences);
+    queueMicrotask(() => setPreferencesUnavailable(failed));
+  }, [hydrated, preferences]);
+
+  useEffect(() => {
+    if (persistenceUnavailable && !reported.current) {
+      reported.current = true;
+      // Do not include storage values, addresses, notification text, or browser errors.
+      captureMessage("Notification persistence unavailable", "warning");
+    }
+  }, [persistenceUnavailable]);
 
   const addNotification = useCallback(
     (event: NotificationEvent, jobId: number, message: string) => {
@@ -241,6 +273,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     () => ({
       notifications,
       unreadCount,
+      persistenceUnavailable,
       addNotification,
       markAsSeen,
       markAllAsSeen,
@@ -253,6 +286,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     [
       notifications,
       unreadCount,
+      persistenceUnavailable,
       addNotification,
       markAsSeen,
       markAllAsSeen,

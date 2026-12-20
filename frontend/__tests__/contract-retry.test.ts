@@ -1,6 +1,9 @@
+import { xdr } from "@stellar/stellar-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_RETRY_CONFIG,
+  enqueueFailedWrite,
+  loadFailedWriteQueue,
   isRetryableNetworkError,
   resetCircuitBreaker,
   resetRetryConfig,
@@ -16,6 +19,28 @@ describe("contract-retry", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("coalesces matching payloads on the same network and refreshes their metadata", () => {
+    saveRetryConfigForTest({ queueFailedWrites: true });
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    const args = [xdr.ScVal.scvU32(1)];
+    const first = enqueueFailedWrite("contract-a", "write", args, "old", "testnet");
+    now.mockReturnValue(200);
+    const second = enqueueFailedWrite("contract-a", "write", args, "new", "testnet");
+    expect(loadFailedWriteQueue()).toMatchObject([{ id: first?.id, timestamp: 200, lastError: "new" }]);
+    expect(second?.id).toBe(first?.id);
+  });
+
+  it("does not combine networks or distinct payloads created in the same millisecond", () => {
+    saveRetryConfigForTest({ queueFailedWrites: true });
+    vi.spyOn(Date, "now").mockReturnValue(100);
+    enqueueFailedWrite("contract-a", "write", [xdr.ScVal.scvU32(1)], "test", "testnet");
+    enqueueFailedWrite("contract-a", "write", [xdr.ScVal.scvU32(1)], "main", "mainnet");
+    enqueueFailedWrite("contract-a", "write", [xdr.ScVal.scvU32(2)], "other", "testnet");
+    const queue = loadFailedWriteQueue();
+    expect(queue).toHaveLength(3);
+    expect(new Set(queue.map((item) => item.id)).size).toBe(3);
   });
 
   it("identifies transient network errors as retryable", () => {
