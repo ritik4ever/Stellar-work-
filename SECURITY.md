@@ -10,7 +10,7 @@ Only the latest release and the current `main` branch receive security patches. 
 | Older versions / tags        | :x:                |
 
 ## Reporting a Vulnerability
-
+ 
 If you discover a security issue, please report it privately and do not open a public issue.
 
 - **Email:** bandanadivya.opensource@gmail.com
