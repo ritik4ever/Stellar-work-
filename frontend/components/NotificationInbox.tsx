@@ -11,6 +11,7 @@ export default function NotificationInbox() {
   const {
     notifications,
     unreadCount,
+    persistenceUnavailable,
     markAsSeen,
     markAllAsSeen,
     preferences,
@@ -29,7 +30,7 @@ export default function NotificationInbox() {
     if (notifications.length > prevCountRef.current) {
       const newest = notifications[0];
       if (newest) {
-        setAnnouncement(`New notification: ${getEventLabel(newest.event)}. ${newest.message}`);
+        queueMicrotask(() => setAnnouncement(`New notification: ${getEventLabel(newest.event)}. ${newest.message}`));
       }
     }
     prevCountRef.current = notifications.length;
@@ -133,6 +134,12 @@ export default function NotificationInbox() {
               )}
             </div>
           </div>
+
+          {persistenceUnavailable && (
+            <p role="status" className="px-4 py-2 text-xs text-amber-900 bg-amber-50">
+              Saved notifications or preferences are unavailable. Changes may not survive a reload.
+            </p>
+          )}
 
           {showPrefs ? (
             <div className="px-4 py-3 space-y-2">
