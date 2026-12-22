@@ -2,7 +2,7 @@
 
 Thanks for contributing! Please take a moment to review this guide before
 submitting changes. All contributors are expected to follow our
-[Code of Conduct](CODE_OF_CONDUCT.md).
+[Code of Conduct](CODE_OF_CONDUCT.md). 
 
 New contributors: start with the [onboarding checklist](docs/contributor-onboarding-checklist.md) and the [docs index](docs/README.md).
 
