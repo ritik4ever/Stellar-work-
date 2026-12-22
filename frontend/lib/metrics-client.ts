@@ -1,11 +1,8 @@
 "use client";
 
-
+import { createMetricsClient } from "./metrics-manager";
 
 const ENDPOINT = "/api/metrics";
-/** Samples are batched to avoid a request per web vital. */
-const FLUSH_INTERVAL_MS = 5000;
-const MAX_QUEUE = 50;
 
 export type MetricSample =
   | { type: "web_vital"; metric: "lcp" | "inp" | "fcp" | "ttfb"; value: number; path: string }
@@ -57,20 +54,22 @@ export function flushMetrics() {
   const payload = JSON.stringify({ samples: queue });
   queue = [];
 
+function sendMetrics(samples: MetricSample[]) {
+  const payload = JSON.stringify({ samples });
   try {
     // sendBeacon survives page unload; fetch covers browsers without it.
     if (navigator.sendBeacon?.(ENDPOINT, new Blob([payload], { type: "application/json" }))) {
       return;
     }
-    void fetch(ENDPOINT, {
-      method: "POST",
-      body: payload,
-      headers: { "content-type": "application/json" },
-      keepalive: true,
-    }).catch(() => {});
   } catch {
-    /* telemetry is best-effort */
+    // Some browsers reject the beacon synchronously; try keepalive.
   }
+  void fetch(ENDPOINT, {
+    method: "POST",
+    body: payload,
+    headers: { "content-type": "application/json" },
+    keepalive: true,
+  }).catch(() => undefined);
 }
 
 export function reportSample(sample: MetricSample) {
@@ -78,16 +77,13 @@ export function reportSample(sample: MetricSample) {
     resetMetricsClient();
     return;
   }
+const metricsClient = createMetricsClient<MetricSample>({
+  isEnabled: () => typeof window !== "undefined" && process.env.NEXT_PUBLIC_METRICS_ENABLED !== "false",
+  send: sendMetrics,
+});
 
-  queue.push(sample);
-  if (queue.length >= MAX_QUEUE) {
-    flushMetrics();
-    return;
-  }
-  if (!timer) {
-    timer = setTimeout(flushMetrics, FLUSH_INTERVAL_MS);
-  }
-}
+export const flushMetrics = metricsClient.flush;
+export const reportSample = metricsClient.report;
 
 export function reportContractTx(
   method: string,
