@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getJobCount, getJob, getDescriptionCid } from "@/lib/contract";
 import { fetchFromIpfs } from "@/lib/ipfs-service";
 import { toXlm } from "@/lib/format";
@@ -5,10 +6,46 @@ import type { Job } from "@/lib/types";
 
 export const revalidate = 300; // 5 minutes cache TTL
 
-export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || url.origin;
+const CACHE_CONTROL = "public, s-maxage=300, stale-while-revalidate=60";
+const MAX_CACHED_ORIGINS = 8;
+const feedCache = new Map<
+  string,
+  { expiresAt: number; value: Promise<{ rss: string; etag: string }> }
+>();
 
+export async function GET(request: Request) {
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || new URL(request.url).origin;
+  const now = Date.now();
+  let cached = feedCache.get(baseUrl);
+  if (!cached || cached.expiresAt <= now) {
+    if (cached) feedCache.delete(baseUrl);
+    while (feedCache.size >= MAX_CACHED_ORIGINS) {
+      const [oldest] = feedCache.keys();
+      feedCache.delete(oldest);
+    }
+    const value = buildFeed(baseUrl);
+    cached = { expiresAt: now + revalidate * 1000, value };
+    feedCache.set(baseUrl, cached);
+    void value.catch(() => {
+      if (feedCache.get(baseUrl)?.value === value) feedCache.delete(baseUrl);
+    });
+  }
+
+  const { rss, etag } = await cached.value;
+  const headers = { "Cache-Control": CACHE_CONTROL, ETag: etag };
+  const ifNoneMatch = request.headers.get("if-none-match");
+  if (ifNoneMatch?.split(",").some((tag) => {
+    const validator = tag.trim();
+    return validator === "*" || validator.replace(/^W\//, "") === etag;
+  })) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(rss, {
+    headers: { ...headers, "Content-Type": "application/rss+xml" },
+  });
+}
+
+async function buildFeed(baseUrl: string) {
   let count = 0;
   try {
     count = await getJobCount();
@@ -104,10 +141,7 @@ export async function GET(request: Request) {
   </channel>
 </rss>`;
 
-  return new Response(rss, {
-    headers: {
-      "Content-Type": "application/rss+xml",
-      "Cache-Control": "public, s-maxage=300, stale-while-revalidate=60",
-    },
-  });
+  // A timestamp from the newest job is not a reliable validator for removals or edits.
+  const etag = '"' + createHash("sha256").update(rss).digest("hex") + '"';
+  return { rss, etag };
 }

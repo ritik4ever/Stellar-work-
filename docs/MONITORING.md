@@ -141,6 +141,18 @@ curl -X POST http://localhost:9090/-/reload
 | `ENVIRONMENT` | Prometheus | `dev` | Added to alerts as an external label |
 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | Grafana | `admin` | Change before exposing Grafana |
 
+### CSP report ingestion across replicas
+
+The app's CSP report limiter is **best-effort and process-local**. Each running
+instance tracks up to 1,000 active client windows independently (120 requests
+per minute per client); a restart clears the counters. It is not a
+deployment-wide quota on serverless or replicated hosting.
+
+For production, configure a shared rate-limit rule at your load balancer, CDN,
+or API gateway for `POST /api/csp-report`; use the ingress's verified client
+identity and prevent direct access that bypasses the ingress. Keep the app's
+limiter enabled as a second layer.
+
 **Production:** keep `/api/metrics` on a private network or set `METRICS_AUTH_TOKEN` — the
 endpoint is unauthenticated by default so in-cluster scraping works out of the box. Add the
 token to the scrape job with `authorization: { credentials: <token> }`.
