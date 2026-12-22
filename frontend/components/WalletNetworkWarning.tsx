@@ -2,26 +2,24 @@
 
 import { useState } from "react";
 import { useNetwork } from "@/lib/network-context";
-import { getNetworkConfig } from "@/lib/network-config";
+import { formatNetworkLabel, isKnownStellarNetwork } from "@/lib/network-label";
 import { useWallet } from "@/lib/wallet-context";
-
-function formatNetwork(network: string) {
-  return network.charAt(0).toUpperCase() + network.slice(1);
-}
 
 export default function WalletNetworkWarning() {
   const { wallet, walletNetwork, refreshWalletNetwork } = useWallet();
   const { network, setNetwork } = useNetwork();
   const [switching, setSwitching] = useState(false);
 
-  if (!wallet || !walletNetwork || walletNetwork === network) {
+  const knownWalletNetwork = isKnownStellarNetwork(walletNetwork);
+  if (!wallet || (knownWalletNetwork && walletNetwork === network)) {
     return null;
   }
 
-  const walletConfig = getNetworkConfig(walletNetwork);
-  const appConfig = getNetworkConfig(network);
+  const walletLabel = formatNetworkLabel(walletNetwork);
+  const appLabel = formatNetworkLabel(network);
 
   const handleSwitch = async () => {
+    if (!isKnownStellarNetwork(walletNetwork)) return;
     setSwitching(true);
     try {
       setNetwork(walletNetwork);
@@ -59,21 +57,23 @@ export default function WalletNetworkWarning() {
           <div className="min-w-0">
             <p className="text-sm font-semibold">Wallet network mismatch</p>
             <p className="mt-0.5 text-sm leading-6 text-amber-900 dark:text-amber-100">
-              This app is using {appConfig.label}, but Freighter is connected to{" "}
-              {walletConfig.label}. Transactions may fail until both networks match.
+              This app is using {appLabel}, but Freighter is connected to{" "}
+              {walletLabel}. Transactions may fail until both networks match.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleSwitch}
-          disabled={switching}
-          className="inline-flex shrink-0 items-center justify-center rounded-md bg-amber-950 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-amber-100 dark:text-amber-950 dark:hover:bg-white"
-        >
-          {switching
-            ? "Switching..."
-            : `Use ${formatNetwork(walletNetwork)} in app`}
-        </button>
+        {knownWalletNetwork && (
+          <button
+            type="button"
+            onClick={handleSwitch}
+            disabled={switching}
+            className="inline-flex shrink-0 items-center justify-center rounded-md bg-amber-950 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-amber-100 dark:text-amber-950 dark:hover:bg-white"
+          >
+            {switching
+              ? "Switching..."
+              : `Use ${walletLabel} in app`}
+          </button>
+        )}
       </div>
     </section>
   );

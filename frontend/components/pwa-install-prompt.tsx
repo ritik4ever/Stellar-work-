@@ -4,114 +4,103 @@ import { useState, useEffect } from "react";
 import { X, Download, Share } from "lucide-react";
 
 interface BeforeInstallPromptEvent extends Event {
-  readonly platforms: Array<string>;
-  readonly userChoice: Promise<{
-    outcome: "accepted" | "dismissed";
-    platform: string;
-  }>;
+  readonly userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
   prompt(): Promise<void>;
+}
+
+// Keep the existing key so a previous dismissal still applies after deployment.
+const DISMISSAL_KEY = "pwa_prompt_dismissed";
+
+function isDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(DISMISSAL_KEY) === "true";
+  } catch {
+    return false;
+  }
 }
 
 export function PWAInstallPrompt() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [showPrompt, setShowPrompt] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(false);
-  const [engagementLevel, setEngagementLevel] = useState(0);
+  const [showIOSInstructions, setShowIOSInstructions] = useState(false);
+  const [engaged, setEngaged] = useState(false);
+  const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
-    // Check if already installed
-    if (window.matchMedia("(display-mode: standalone)").matches || (window.navigator as any).standalone === true) {
-      setIsStandalone(true);
+    const navigator = window.navigator as Navigator & { standalone?: boolean };
+    if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true || isDismissed()) {
       return;
     }
 
-    // Detect iOS for custom Safari instructions
-    const ua = window.navigator.userAgent;
-    const isIOSDevice = /iPad|iPhone|iPod/.test(ua) && !(window as any).MSStream;
-    if (isIOSDevice) {
-      setIsIOS(true);
-    }
-
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    let clicks = 0;
+    const reveal = () => {
+      setEngaged(true);
+      setShowIOSInstructions(iOS);
+    };
+    const timer = setTimeout(reveal, 5_000);
+    const onClick = () => {
+      if (++clicks >= 3) reveal();
+    };
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setDeferredPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setHidden(true);
+      setDeferredPrompt(null);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === DISMISSAL_KEY && event.newValue === "true") setHidden(true);
     };
 
-    window.addEventListener("beforeinstallprompt", handler);
-    
-    // Engagement tracking: show prompt after 5 seconds or 3 clicks, if they haven't dismissed it
-    const hasDismissed = localStorage.getItem("pwa_prompt_dismissed");
-    if (!hasDismissed) {
-      const timer = setTimeout(() => {
-        setEngagementLevel((prev) => prev + 10);
-      }, 5000); // 5 seconds threshold
-      
-      const clickHandler = () => {
-        setEngagementLevel((prev) => prev + 1);
-      };
-      
-      window.addEventListener("click", clickHandler);
-      
-      return () => {
-        window.removeEventListener("beforeinstallprompt", handler);
-        clearTimeout(timer);
-        window.removeEventListener("click", clickHandler);
-      };
-    }
+    window.addEventListener("click", onClick);
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    window.addEventListener("storage", onStorage);
 
-    return () => window.removeEventListener("beforeinstallprompt", handler);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("click", onClick);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
-  useEffect(() => {
-    if ((deferredPrompt || isIOS) && !isStandalone && engagementLevel >= 3) {
-      const hasDismissed = localStorage.getItem("pwa_prompt_dismissed");
-      if (!hasDismissed) {
-        setShowPrompt(true);
-      }
+  const handleDismiss = () => {
+    setHidden(true);
+    try {
+      window.localStorage.setItem(DISMISSAL_KEY, "true");
+    } catch {
+      // Keep this dismissal effective while the component is mounted.
     }
-  }, [deferredPrompt, isIOS, isStandalone, engagementLevel]);
+  };
 
   const handleInstallClick = async () => {
-    if (isIOS) {
-      // Just showing the instruction, maybe close the banner after
-      return;
+    if (!deferredPrompt) return;
+    const prompt = deferredPrompt;
+    setDeferredPrompt(null); // A native prompt event can be used at most once.
+    try {
+      await prompt.prompt();
+      const { outcome } = await prompt.userChoice;
+      window.dispatchEvent(new CustomEvent("pwa_install_outcome", { detail: outcome }));
+      if (outcome === "dismissed") handleDismiss();
+      else setHidden(true);
+    } catch {
+      // Native install UI may become unavailable after it is offered.
     }
-    if (!deferredPrompt) {
-      return;
-    }
-
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    
-    // Track install acceptance for analytics
-    if (typeof window !== "undefined") {
-      try {
-         // Custom event for analytics
-         window.dispatchEvent(new CustomEvent("pwa_install_outcome", { detail: outcome }));
-         console.log("PWA install outcome:", outcome);
-      } catch (e) {
-         console.error(e);
-      }
-    }
-
-    if (outcome === "accepted") {
-      setShowPrompt(false);
-    }
-
-    setDeferredPrompt(null);
   };
 
-  const handleDismiss = () => {
-    setShowPrompt(false);
-    localStorage.setItem("pwa_prompt_dismissed", "true");
-  };
+  const isIOS = showIOSInstructions && !deferredPrompt;
+  const showPrompt = !hidden && engaged && (isIOS || deferredPrompt !== null);
 
   if (!showPrompt) return null;
 
   return (
     <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 bg-white dark:bg-slate-900 shadow-xl border border-slate-200 dark:border-slate-800 rounded-xl p-4 z-50 flex flex-col gap-3 animate-in slide-in-from-bottom-5">
-      <button 
+      <button
+        type="button"
         onClick={handleDismiss}
         className="absolute top-2 right-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
         aria-label="Dismiss install prompt"
@@ -136,13 +125,15 @@ export function PWAInstallPrompt() {
 
       {!isIOS && (
         <div className="flex justify-end gap-2 mt-2">
-          <button 
+          <button
+            type="button"
             onClick={handleDismiss}
             className="px-3 py-1.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
           >
             Not now
           </button>
-          <button 
+          <button
+            type="button"
             onClick={handleInstallClick}
             className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-2"
           >
