@@ -14,6 +14,7 @@ export type MetricSample =
       outcome: "success" | "error";
       network: string;
       durationMs?: number;
+      callType?: "read" | "write";
     }
   | { type: "rpc_error"; kind: string; network: string }
   | { type: "client_error"; kind: string; path: string }
@@ -90,8 +91,9 @@ export function reportContractTx(
   outcome: "success" | "error",
   network: string,
   durationMs?: number,
+  callType: "read" | "write" = "write",
 ) {
-  reportSample({ type: "contract_tx", method, outcome, network, durationMs });
+  reportSample({ type: "contract_tx", method, outcome, network, durationMs, callType });
 }
 
 export function reportRpcError(kind: string, network: string) {

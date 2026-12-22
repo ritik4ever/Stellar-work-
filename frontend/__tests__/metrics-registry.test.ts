@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { POST } from "@/app/api/metrics/route";
 import {
   SESSION_INACTIVITY_TTL_MS,
   normalizePath,
@@ -48,17 +49,48 @@ describe("metrics registry", () => {
   it("splits contract transactions by outcome and records latency", () => {
     recordContractTx("post_job", "success", "testnet", 1200);
     recordContractTx("post_job", "error", "testnet", 800);
+    recordContractTx("get_job", "success", "testnet", 90, "read");
 
     const output = renderMetrics();
     expect(output).toContain(
-      'stellarwork_contract_tx_total{method="post_job",network="testnet",outcome="success"} 1',
+      'stellarwork_contract_tx_total{call_type="write",method="post_job",network="testnet",outcome="success"} 1',
     );
     expect(output).toContain(
-      'stellarwork_contract_tx_total{method="post_job",network="testnet",outcome="error"} 1',
+      'stellarwork_contract_tx_total{call_type="write",method="post_job",network="testnet",outcome="error"} 1',
     );
     expect(output).toContain(
-      'stellarwork_contract_tx_duration_milliseconds_count{method="post_job",network="testnet"} 2',
+      'stellarwork_contract_tx_total{call_type="read",method="get_job",network="testnet",outcome="success"} 1',
     );
+    expect(output).toContain(
+      'stellarwork_contract_tx_duration_milliseconds_count{call_type="write",method="post_job",network="testnet"} 2',
+    );
+  });
+
+  it("retains read call labels through the browser ingestion route", async () => {
+    vi.stubEnv("METRICS_ENABLED", "true");
+    try {
+      const response = await POST(new Request("http://localhost/api/metrics", {
+        method: "POST",
+        body: JSON.stringify({
+          samples: [{
+            type: "contract_tx", method: "get_job", network: "testnet",
+            outcome: "success", durationMs: 42, callType: "read",
+          }, {
+            type: "contract_tx", method: "post_job", network: "testnet",
+            outcome: "error", durationMs: 80,
+          }],
+        }),
+      }));
+      expect(response.status).toBe(204);
+      expect(renderMetrics()).toContain(
+        'stellarwork_contract_tx_total{call_type="read",method="get_job",network="testnet",outcome="success"} 1',
+      );
+      expect(renderMetrics()).toContain(
+        'stellarwork_contract_tx_total{call_type="write",method="post_job",network="testnet",outcome="error"} 1',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("tracks layout shift on its own unitless histogram", () => {

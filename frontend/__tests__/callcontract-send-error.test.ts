@@ -78,6 +78,7 @@ vi.mock("@stellar/freighter-api", () => ({
   getAddress: (...args: unknown[]) => getAddressMock(...args),
   isAllowed: (...args: unknown[]) => isAllowedMock(...args),
   requestAccess: vi.fn(),
+  getNetwork: vi.fn().mockResolvedValue({ network: "TESTNET" }),
   signTransaction: (...args: unknown[]) => signTransactionSpy(...args),
 }));
 
@@ -113,6 +114,18 @@ describe("callContract sendTransaction error path", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
+
+  it.each(["SUCCESS", "PENDING", "DUPLICATE"])(
+    "returns an error without polling or retrying a %s submission that has no usable hash",
+    async (status) => {
+      sendTransaction.mockResolvedValue({ status, hash: " " });
+      const result = await callContract("CCONTRACT", "post_job", []);
+      expect(result.status).toBe("ERROR");
+      expect(result.errorResult).toContain("missing transaction hash");
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+      expect(getTransaction).not.toHaveBeenCalled();
+    },
+  );
 
   it("throws when sendTransaction returns ERROR status", async () => {
     sendTransaction.mockResolvedValue({

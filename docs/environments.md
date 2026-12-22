@@ -224,3 +224,8 @@ This document is synchronized with the codebase as of the latest commit. When ad
 2. Update the `.env.example` file (if it exists)
 3. Update relevant documentation (README.md, deployment guides)
 4. Ensure the variable is properly documented with its default value and usage
+
+
+### Application network resolution
+
+`getConfiguredNetwork()` returns an explicit choice or `null`; use it where missing configuration must remain visible. For RPC and browser app behavior, `getNetwork()` resolves the saved browser choice, then `NEXT_PUBLIC_NETWORK`, then the development fallback `testnet`. Server rendering uses the deployment value or fallback, never browser storage. Hydration initializes with that same server default and can apply the browser choice afterwards.
