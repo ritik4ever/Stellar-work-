@@ -193,6 +193,29 @@ describe("the codes that were previously wrong (#761)", () => {
 });
 
 describe("parseContractError integration", () => {
+  it("prefers structured SDK codes over unrelated message words", () => {
+    expect(parseContractError({ code: "ECONNREFUSED", message: "Check wallet preferences" }))
+      .toContain("Network error");
+    expect(parseContractError({ code: "ETIMEDOUT", message: "Insufficient balance" }))
+      .toContain("timed out");
+    expect(parseContractError({ code: 4001, message: "Error(Contract, #2)" }))
+      .toBe("Transaction was cancelled.");
+    expect(parseContractError({
+      response: { data: { extras: { result_codes: { operations: ["op_underfunded"] } } } },
+      message: "transaction rejected",
+    }, "12.5")).toContain("12.5 XLM");
+  });
+
+  it.each([
+    "Wallet connected, but its display name could not be rendered",
+    "Unknown network label: Team",
+    "Balance calculation failed for this invoice",
+    "Fetch preference was blank",
+    "Error(Contract, #999)",
+  ])("keeps unknown error text intact: %s", (message) => {
+    expect(parseContractError(new Error(message))).toBe(message);
+  });
+
   it("uses the catalogue for a contract error", () => {
     const message = parseContractError(new Error("Error(Contract, #2)"));
 

@@ -32,6 +32,28 @@ export type MetricSample =
       path: string;
     };
 
+let queue: MetricSample[] = [];
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+function enabled(): boolean {
+  return typeof window !== "undefined" && process.env.NEXT_PUBLIC_METRICS_ENABLED !== "false";
+}
+
+export function flushMetrics() {
+  if (!enabled()) {
+    resetMetricsClient();
+    return;
+  }
+
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  if (queue.length === 0) return;
+
+  const payload = JSON.stringify({ samples: queue });
+  queue = [];
+
 function sendMetrics(samples: MetricSample[]) {
   const payload = JSON.stringify({ samples });
   try {
@@ -50,6 +72,11 @@ function sendMetrics(samples: MetricSample[]) {
   }).catch(() => undefined);
 }
 
+export function reportSample(sample: MetricSample) {
+  if (!enabled()) {
+    resetMetricsClient();
+    return;
+  }
 const metricsClient = createMetricsClient<MetricSample>({
   isEnabled: () => typeof window !== "undefined" && process.env.NEXT_PUBLIC_METRICS_ENABLED !== "false",
   send: sendMetrics,
@@ -77,6 +104,13 @@ export function reportJobView(jobId: string) {
 
 export function reportSessionPing() {
   reportSample({ type: "session_ping" });
+}
+
+/** Drop queued metrics and cancel a pending flush without sending anything. */
+export function resetMetricsClient(): void {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  queue = [];
 }
 
 /** Buckets a thrown value into a coarse, low-cardinality error kind. */
