@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   WEB_VITALS,
   recordActiveSession,
@@ -36,7 +37,11 @@ function isEnabled(): boolean {
 function isAuthorized(request: Request): boolean {
   const expected = process.env.METRICS_AUTH_TOKEN;
   if (!expected) return true;
-  return request.headers.get("authorization") === `Bearer ${expected}`;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(
+    digest(request.headers.get("authorization") ?? ""),
+    digest("Bearer " + expected),
+  );
 }
 
 function num(value: unknown): number | null {
@@ -78,6 +83,7 @@ function ingest(sample: Sample) {
         outcome,
         network,
         num(sample.durationMs) ?? undefined,
+        sample.callType === "read" ? "read" : "write",
       );
       return;
     }

@@ -1,42 +1,69 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getConfiguredNetwork, getNetwork } from "../lib/stellar";
+import { getDefaultNetwork, getExplicitNetwork, getPersistedNetwork, persistNetwork } from "../lib/network-config";
 
 describe("Network passphrase defaults", () => {
   beforeEach(() => {
-    vi.unstubAllEnvs();
+    vi.stubEnv("NEXT_PUBLIC_NETWORK", undefined);
+    window.localStorage.clear();
   });
 
-  it("defaults getNetwork to testnet when no env is set", async () => {
-    const { getNetwork } = await import("../lib/stellar");
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("distinguishes hydration default, explicit browser selection, and server resolution", () => {
+    vi.stubEnv("NEXT_PUBLIC_NETWORK", "mainnet");
+    persistNetwork("futurenet");
+    expect(getDefaultNetwork()).toBe("mainnet");
+    expect(getExplicitNetwork()).toBe("futurenet");
+    expect(getPersistedNetwork()).toBe("futurenet");
+    expect(getNetwork()).toBe("futurenet");
+    vi.stubGlobal("window", undefined);
+    try {
+      expect(getExplicitNetwork()).toBe("mainnet");
+      expect(getNetwork()).toBe("mainnet");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back gracefully when browser storage is unavailable", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage disabled");
+    });
+    expect(getExplicitNetwork()).toBeNull();
+    expect(getPersistedNetwork()).toBe("testnet");
+  });
+
+  it("defaults getNetwork to testnet when no env is set", () => {
     expect(getNetwork()).toBe("testnet");
   });
 
-  it("defaults getConfiguredNetwork to null when no env is set", async () => {
-    const { getConfiguredNetwork } = await import("../lib/stellar");
+  it("defaults getConfiguredNetwork to null when no env is set", () => {
     expect(getConfiguredNetwork()).toBeNull();
   });
 
-  it("returns testnet when NEXT_PUBLIC_NETWORK is testnet", async () => {
+  it("returns testnet when NEXT_PUBLIC_NETWORK is testnet", () => {
     vi.stubEnv("NEXT_PUBLIC_NETWORK", "testnet");
-    const { getConfiguredNetwork, getNetwork } = await import("../lib/stellar");
     expect(getConfiguredNetwork()).toBe("testnet");
     expect(getNetwork()).toBe("testnet");
   });
 
-  it("returns mainnet when NEXT_PUBLIC_NETWORK is mainnet", async () => {
+  it("returns mainnet when NEXT_PUBLIC_NETWORK is mainnet", () => {
     vi.stubEnv("NEXT_PUBLIC_NETWORK", "mainnet");
-    const { getConfiguredNetwork, getNetwork } = await import("../lib/stellar");
     expect(getConfiguredNetwork()).toBe("mainnet");
     expect(getNetwork()).toBe("mainnet");
   });
 
-  it("uses testnet passphrase in getNetwork when env override is missing", async () => {
-    const { getNetwork } = await import("../lib/stellar");
+  it("uses testnet passphrase in getNetwork when env override is missing", () => {
     expect(getNetwork()).toBe("testnet");
   });
 
-  it("uses mainnet passphrase when env override is set to mainnet", async () => {
+  it("uses mainnet passphrase when env override is set to mainnet", () => {
     vi.stubEnv("NEXT_PUBLIC_NETWORK", "mainnet");
-    const { getNetwork } = await import("../lib/stellar");
     expect(getNetwork()).toBe("mainnet");
   });
 });

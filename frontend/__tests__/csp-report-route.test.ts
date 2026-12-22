@@ -83,7 +83,7 @@ describe("CSP Report Ingestion Route Handler", () => {
       const logged = String(warnSpy.mock.calls[0]?.[0]);
       expect(logged).not.toContain("private");
       expect(logged).not.toContain("#section");
-      expect(logged).toContain(`${"a".repeat(200)}...`);
+      expect(logged).toContain(("https://example.com/" + "a".repeat(250)).slice(0, 200) + "...");
     } finally {
       if (originalDebug === undefined) {
         delete process.env.CSP_REPORT_DEBUG;
@@ -140,4 +140,22 @@ describe("CSP Report Ingestion Route Handler", () => {
     const res = await POST(req);
     expect(res.status).toBe(400);
   });
+});
+
+it("bounds the process-local window and resets at its exact boundary", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const request = () => new Request("https://fixture.test/api/csp-report", {
+    method: "POST",
+    headers: { "x-real-ip": "192.0.2.41" },
+    body: '{"effective-directive":"script-src"}',
+  });
+  try {
+    const within = await Promise.all(Array.from({ length: 120 }, () => POST(request())));
+    expect(within.every((res) => res.status === 204)).toBe(true);
+    expect((await POST(request())).status).toBe(429);
+    now.mockReturnValue(61_000);
+    expect((await POST(request())).status).toBe(204);
+  } finally {
+    now.mockRestore();
+  }
 });

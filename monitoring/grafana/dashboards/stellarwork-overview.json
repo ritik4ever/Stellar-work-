@@ -382,8 +382,8 @@
                                                               "type":  "prometheus",
                                                               "uid":  "stellarwork-prometheus"
                                                           },
-                                           "expr":  "sum by (outcome) (rate(stellarwork_contract_tx_total{instance=~\"$instance\"}[$__rate_interval]))",
-                                           "legendFormat":  "{{outcome}}"
+                                           "expr":  "sum by (outcome, call_type) (rate(stellarwork_contract_tx_total{instance=~\"$instance\"}[$__rate_interval]))",
+                                           "legendFormat":  "{{call_type}} {{outcome}}"
                                        }
                                    ]
                    },
@@ -444,8 +444,8 @@
                                                               "type":  "prometheus",
                                                               "uid":  "stellarwork-prometheus"
                                                           },
-                                           "expr":  "histogram_quantile(0.5, sum by (le) (rate(stellarwork_contract_tx_duration_milliseconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
-                                           "legendFormat":  "p50"
+                                           "expr":  "histogram_quantile(0.5, sum by (le, call_type) (rate(stellarwork_contract_tx_duration_milliseconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+                                           "legendFormat":  "{{call_type}} p50"
                                        },
                                        {
                                            "refId":  "B",
@@ -453,8 +453,8 @@
                                                               "type":  "prometheus",
                                                               "uid":  "stellarwork-prometheus"
                                                           },
-                                           "expr":  "histogram_quantile(0.95, sum by (le) (rate(stellarwork_contract_tx_duration_milliseconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
-                                           "legendFormat":  "p95"
+                                           "expr":  "histogram_quantile(0.95, sum by (le, call_type) (rate(stellarwork_contract_tx_duration_milliseconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+                                           "legendFormat":  "{{call_type}} p95"
                                        }
                                    ]
                    },

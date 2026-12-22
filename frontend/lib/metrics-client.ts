@@ -1,11 +1,8 @@
 "use client";
 
-
+import { createMetricsClient } from "./metrics-manager";
 
 const ENDPOINT = "/api/metrics";
-/** Samples are batched to avoid a request per web vital. */
-const FLUSH_INTERVAL_MS = 5000;
-const MAX_QUEUE = 50;
 
 export type MetricSample =
   | { type: "web_vital"; metric: "lcp" | "inp" | "fcp" | "ttfb"; value: number; path: string }
@@ -17,6 +14,7 @@ export type MetricSample =
       outcome: "success" | "error";
       network: string;
       durationMs?: number;
+      callType?: "read" | "write";
     }
   | { type: "rpc_error"; kind: string; network: string }
   | { type: "client_error"; kind: string; path: string }
@@ -43,6 +41,11 @@ function enabled(): boolean {
 }
 
 export function flushMetrics() {
+  if (!enabled()) {
+    resetMetricsClient();
+    return;
+  }
+
   if (timer) {
     clearTimeout(timer);
     timer = null;
@@ -52,42 +55,45 @@ export function flushMetrics() {
   const payload = JSON.stringify({ samples: queue });
   queue = [];
 
+function sendMetrics(samples: MetricSample[]) {
+  const payload = JSON.stringify({ samples });
   try {
     // sendBeacon survives page unload; fetch covers browsers without it.
     if (navigator.sendBeacon?.(ENDPOINT, new Blob([payload], { type: "application/json" }))) {
       return;
     }
-    void fetch(ENDPOINT, {
-      method: "POST",
-      body: payload,
-      headers: { "content-type": "application/json" },
-      keepalive: true,
-    }).catch(() => {});
   } catch {
-    /* telemetry is best-effort */
+    // Some browsers reject the beacon synchronously; try keepalive.
   }
+  void fetch(ENDPOINT, {
+    method: "POST",
+    body: payload,
+    headers: { "content-type": "application/json" },
+    keepalive: true,
+  }).catch(() => undefined);
 }
 
 export function reportSample(sample: MetricSample) {
-  if (!enabled()) return;
-
-  queue.push(sample);
-  if (queue.length >= MAX_QUEUE) {
-    flushMetrics();
+  if (!enabled()) {
+    resetMetricsClient();
     return;
   }
-  if (!timer) {
-    timer = setTimeout(flushMetrics, FLUSH_INTERVAL_MS);
-  }
-}
+const metricsClient = createMetricsClient<MetricSample>({
+  isEnabled: () => typeof window !== "undefined" && process.env.NEXT_PUBLIC_METRICS_ENABLED !== "false",
+  send: sendMetrics,
+});
+
+export const flushMetrics = metricsClient.flush;
+export const reportSample = metricsClient.report;
 
 export function reportContractTx(
   method: string,
   outcome: "success" | "error",
   network: string,
   durationMs?: number,
+  callType: "read" | "write" = "write",
 ) {
-  reportSample({ type: "contract_tx", method, outcome, network, durationMs });
+  reportSample({ type: "contract_tx", method, outcome, network, durationMs, callType });
 }
 
 export function reportRpcError(kind: string, network: string) {
@@ -100,6 +106,13 @@ export function reportJobView(jobId: string) {
 
 export function reportSessionPing() {
   reportSample({ type: "session_ping" });
+}
+
+/** Drop queued metrics and cancel a pending flush without sending anything. */
+export function resetMetricsClient(): void {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  queue = [];
 }
 
 /** Buckets a thrown value into a coarse, low-cardinality error kind. */

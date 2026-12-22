@@ -16,7 +16,6 @@ const CommandPalette = dynamic(() => import("@/components/CommandPalette"), {
 });
 const ShortcutCheatSheet = dynamic(() => import("@/components/ShortcutCheatSheet"), { ssr: false });
 const OnboardingProvider = dynamic(() => import("@/components/OnboardingProvider"), { ssr: false });
-const InstallPrompt = dynamic(() => import("@/components/InstallPrompt"), { ssr: false });
 const ServiceWorkerRegistration = dynamic(() => import("@/components/ServiceWorkerRegistration"), { ssr: false });
 const AnnouncementBanner = dynamic(() => import("@/components/AnnouncementBanner"), { ssr: false });
 
@@ -44,7 +43,6 @@ export default function DeferredClientFeatures() {
       {commandPaletteRequested && <CommandPalette initialOpen />}
       <ShortcutCheatSheet />
       <OnboardingProvider />
-      <InstallPrompt />
     </>
   );
 }

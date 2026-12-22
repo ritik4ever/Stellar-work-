@@ -28,7 +28,7 @@ import {
 import { recordRecentContractInteraction } from "@/lib/recent-contract-interactions";
 import { classifyError, reportContractTx, reportRpcError } from "@/lib/metrics-client";
 import * as Sentry from "@sentry/nextjs";
-import { describeContractError } from "./contract-errors";
+import { contractErrorFor, describeContractError } from "./contract-errors";
 import { TransactionVerifier } from "@/lib/transaction-verifier";
 import { guardSigningRequest } from "@/lib/signing-origin-validator";
 import {
@@ -41,16 +41,7 @@ import {
   type RetryConfig,
 } from "./contract-retry";
 
-function getActiveNetwork(): StellarNetwork {
-  if (typeof window !== "undefined") {
-    return getPersistedNetwork();
-  }
-  const envNetwork = process.env.NEXT_PUBLIC_NETWORK;
-  if (envNetwork === "mainnet" || envNetwork === "testnet" || envNetwork === "futurenet") {
-    return envNetwork;
-  }
-  return "testnet";
-}
+const getActiveNetwork = getPersistedNetwork;
 
 const getRpcUrl = () => getNetworkConfig(getActiveNetwork()).rpcUrl;
 
@@ -118,8 +109,8 @@ export function getConfiguredNetwork(): StellarNetwork | null {
 
 const getNetworkPassphrase = () => getNetworkConfig(getActiveNetwork()).passphrase;
 
-export const getNetwork = (): StellarNetwork =>
-  getConfiguredNetwork() ?? "testnet";
+/** The active network used by RPC, Horizon, passphrase and contract links. */
+export const getNetwork = getActiveNetwork;
 
 const DEFAULT_POLL_TIMEOUT = 30000;
 const DEFAULT_POLL_INTERVAL = 3000;
@@ -181,7 +172,20 @@ export async function signTransaction(xdrValue: string): Promise<string> {
   return "signedTxXdr" in signed ? signed.signedTxXdr : signed;
 }
 
-const READONLY_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+// Public, source-independent escrow reads need no wallet or account lookup.
+const PUBLIC_READ_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const PUBLIC_READ_METHODS = new Set([
+  "get_completed_jobs_count", "get_desc_payload_max", "get_swap_quote", "get_fees",
+  "get_token_active_escrow_count", "get_allowed_tokens", "get_user_profile_summary",
+  "is_token_allowed", "get_native_token", "get_job_escrow_balance", "get_job",
+  "get_jobs_batch", "get_jobs_by_category", "get_job_count", "get_description_cid",
+  "get_milestones", "is_whitelist_mode_enabled", "is_blacklisted", "is_whitelisted",
+  "is_trusted_forwarder", "get_job_status_counts", "get_platform_fee",
+  "get_job_version", "get_job_views", "get_certificates", "get_certificate_count",
+]);
+const ADMIN_READ_METHODS = new Set([
+  "admin_get_all_jobs", "admin_get_job_count", "admin_get_jobs_by_status",
+]);
 
 /** Re-process locally queued failed contract writes (FE-186). */
 export async function retryQueuedWrites(): Promise<{ succeeded: number; failed: number }> {
@@ -228,6 +232,7 @@ export async function callContract(
 ): Promise<TransactionResult> {
   const network = getActiveNetwork();
   const startedAt = Date.now();
+  const callType = options?.readOnly ? "read" : "write";
 
   return Sentry.startSpan(
     {
@@ -240,7 +245,7 @@ export async function callContract(
         "stellar.contract_id": contractId.slice(0, 8) + "…",
         "stellar.method": method,
         "stellar.network": network,
-        "stellar.call_type": options?.readOnly ? "read" : "write",
+        "stellar.call_type": callType,
       },
     },
     async (span) => {
@@ -255,9 +260,7 @@ export async function callContract(
           "stellar.duration_ms": Date.now() - startedAt,
         });
 
-        if (!options?.readOnly) {
-          reportContractTx(method, outcome, network, Date.now() - startedAt);
-        }
+        reportContractTx(method, outcome, network, Date.now() - startedAt, callType);
         return result;
       } catch (error) {
         const kind = classifyError(error);
@@ -270,31 +273,53 @@ export async function callContract(
         span.setStatus({ code: 2 /* ERROR */ });
 
         reportRpcError(kind, network);
-        if (!options?.readOnly) {
-          reportContractTx(method, "error", network, Date.now() - startedAt);
-        }
+        reportContractTx(method, "error", network, Date.now() - startedAt, callType);
         throw error;
       }
     },
   );
 }
 
+/**
+ * Public queries use a fixed unsigned source on the selected app network.
+ * Admin and unknown methods require wallet context on that network. Simulation
+ * never signs or submits and does not replace the contract's own authorization.
+ */
+async function resolveReadSource(
+  method: string,
+  args: xdr.ScVal[],
+  appNetwork: StellarNetwork,
+): Promise<string | null> {
+  if (PUBLIC_READ_METHODS.has(method)) return null;
+
+  if (typeof window === "undefined") {
+    throw new Error("Wallet-context reads require a browser.");
+  }
+  const source = await getPublicKey();
+  if (!source) throw new Error("Connect Freighter before calling contract.");
+  const walletNetwork = await getWalletNetwork();
+  if (walletNetwork !== appNetwork) {
+    throw new Error("Switch your wallet to the selected network to simulate this read.");
+  }
+  if (ADMIN_READ_METHODS.has(method) && (!args[0] || scValToNative(args[0]) !== source)) {
+    throw new Error("Use the connected account as the administrator for this read.");
+  }
+  return source;
+}
+
 async function simulateReadContract(
   contractId: string,
   method: string,
   args: xdr.ScVal[],
+  network: StellarNetwork,
+  source: string | null,
 ): Promise<TransactionResult> {
-  const server = new rpc.Server(getRpcUrl());
-  const networkPassphrase = getNetworkPassphrase();
+  const { rpcUrl, passphrase: networkPassphrase } = getNetworkConfig(network);
+  const server = new rpc.Server(rpcUrl);
   const contract = new Contract(contractId);
-
-  let account;
-  const source = await getPublicKey();
-  if (source) {
-    account = await server.getAccount(source);
-  } else {
-    account = new Account(READONLY_SOURCE, "0");
-  }
+  const account = source
+    ? await server.getAccount(source)
+    : new Account(PUBLIC_READ_SOURCE, "0");
 
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
@@ -310,7 +335,21 @@ async function simulateReadContract(
   }
 
   if (!rpc.Api.isSimulationSuccess(simulation)) {
-    return { status: "ERROR", errorResult: "Simulation failed" };
+    const metadata = simulation && typeof simulation === "object"
+      ? simulation as unknown as Record<string, unknown>
+      : {};
+    const restoreRequired = metadata.restorePreamble != null;
+    const latestLedger = metadata.latestLedger;
+    const ledger = typeof latestLedger === "number" && Number.isSafeInteger(latestLedger) && latestLedger > 0
+      ? ` (ledger ${latestLedger})`
+      : "";
+    // Do not expose raw SDK results, authorization XDR, inputs, or diagnostic events.
+    return {
+      status: "ERROR",
+      errorResult: restoreRequired
+        ? `Simulation requires restoration of archived contract state${ledger}.`
+        : `Simulation returned an unexpected response without a result${ledger}.`,
+    };
   }
   const retval = simulation.result?.retval;
   if (!retval) {
@@ -420,6 +459,12 @@ async function submitWriteContract(
 
     const sent = await server.sendTransaction(signedTx);
 
+  if (sent?.status !== "ERROR" && (typeof sent?.hash !== "string" || !sent.hash.trim())) {
+    // The RPC may have accepted the write. Don't throw a retryable exception,
+    // poll without a hash, or record an interaction that can't be verified.
+    return { status: "ERROR", errorResult: "Invalid submit response: missing transaction hash. Check transaction history before retrying." };
+  }
+
   if (sent.hash) {
     recordRecentContractInteraction({
       hash: sent.hash,
@@ -512,8 +557,10 @@ async function invokeContract(
   const operationLabel = `${options?.readOnly ? "read" : "write"}:${method}`;
 
   if (options?.readOnly) {
+    const network = getActiveNetwork();
+    const source = await resolveReadSource(method, args, network);
     return withContractRetry(
-      () => simulateReadContract(contractId, method, args),
+      () => simulateReadContract(contractId, method, args, network, source),
       operationLabel,
       { readOnly: true },
     );
@@ -570,82 +617,82 @@ export function isValidStellarAddress(address: string): boolean {
 
 // ─── Contract Error Parser (Issue #620) ──────────────────────────────────────
 
-/**
- * Mapping from Soroban / Stellar error patterns to user-friendly messages.
- *
- * Soroban emits errors in several formats depending on where they originate:
- *  - `HostError: Error(Contract, #N)` — contract-defined error codes
- *  - `insufficient balance` / `balance` — token contract balance errors
- *  - `op_underfunded` — Horizon transaction result code
- *  - `tx_insufficient_fee` — fee account is underfunded
- *  - simulation errors that include the phrase "balance" or "amount"
- *
- * This utility normalises all of them to readable sentences.
- */
+/** Recognize explicit codes before looking at a narrowly matched legacy message. */
 export function parseContractError(error: unknown, currentBalance?: string): string {
-  const raw = error instanceof Error ? error.message : String(error ?? "Unknown error");
-  const lower = raw.toLowerCase();
-
-  // ── Insufficient balance patterns ────────────────────────────────────────
-  if (
-    lower.includes("insufficient balance") ||
-    lower.includes("balance is not sufficient") ||
-    lower.includes("op_underfunded") ||
-    lower.includes("underfunded") ||
-    // Soroban SAC (Stellar Asset Contract) emits Error(Contract, #10) for balance
-    /error\(contract,\s*#10\)/.test(lower) ||
-    // Generic "balance" near "error" or "fail"
-    (lower.includes("balance") && (lower.includes("fail") || lower.includes("error") || lower.includes("insufficient")))
-  ) {
-    if (currentBalance !== undefined) {
-      return `Insufficient balance. Your current balance is ${currentBalance} XLM. Please add funds and try again.`;
-    }
-    return "Insufficient balance. Please add funds to your wallet and try again.";
+  const raw = error instanceof Error
+    ? error.message
+    : error && typeof error === "object" && "message" in error && typeof error.message === "string"
+      ? error.message
+      : String(error ?? "Unknown error");
+  const message = raw.trim();
+  function field(value: unknown, name: string): unknown {
+    return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   }
 
-  // ── Contract error codes ──────────────────────────────────────────────────
-  // Delegated to the catalogue in lib/contract-errors.ts, which is the single
-  // source of truth and is checked against contracts/escrow/src/lib.rs by
-  // __tests__/contract-errors.test.ts. The map that used to live here had
-  // drifted: it reported code 1 as "Not authorized" and code 2 as "Job not
-  // found" when the contract defines exactly the reverse (#761).
-  const described = describeContractError(error);
-  if (described) {
-    return `${described.message} ${described.action}`;
+  const cause = field(error, "cause");
+  const code = field(error, "code") ?? field(cause, "code");
+  const name = field(error, "name");
+  const status = field(error, "status") ?? field(field(error, "response"), "status");
+  const resultCodes = field(field(field(field(error, "response"), "data"), "extras"), "result_codes");
+  const txCode = field(resultCodes, "transaction");
+  const opCodes = field(resultCodes, "operations");
+
+  function balanceMessage(): string {
+    return currentBalance !== undefined
+      ? "Insufficient balance. Your current balance is " + currentBalance + " XLM. Please add funds and try again."
+      : "Insufficient balance. Please add funds to your wallet and try again.";
   }
 
-  // ── Wallet / signing errors ───────────────────────────────────────────────
-  if (lower.includes("user declined") || lower.includes("user rejected") || lower.includes("cancelled")) {
+  const feeMessage = "Transaction fee is too low. Please try again — the fee will be adjusted automatically.";
+  const timeoutMessage = "The transaction timed out. Please check your network connection and try again.";
+  const networkMessage = "Network error. Please check your connection and try again.";
+
+  // Provider/SDK codes win over potentially unrelated prose.
+  if (code === 4001 || code === "4001" || code === "ACTION_REJECTED") {
     return "Transaction was cancelled.";
   }
-  if (lower.includes("connect freighter") || lower.includes("wallet") && lower.includes("connect")) {
+  if (code === "op_underfunded" || (Array.isArray(opCodes) && opCodes.includes("op_underfunded"))) {
+    return balanceMessage();
+  }
+  if (code === "tx_insufficient_fee" || txCode === "tx_insufficient_fee") return feeMessage;
+  if (name === "TimeoutError" || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT" || status === 504) {
+    return timeoutMessage;
+  }
+  if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "ENOTFOUND") return networkMessage;
+
+  const description = describeContractError(message);
+  if (description && contractErrorFor(description.code)) {
+    return description.message + " " + description.action;
+  }
+
+  if (
+    /^(?:(?:token|account) )?insufficient balance[.!]?$/i.test(message) ||
+    /^balance is not sufficient[.!]?$/i.test(message) ||
+    /^(?:op_underfunded|underfunded)$/i.test(message)
+  ) {
+    return balanceMessage();
+  }
+  if (/^(?:tx_insufficient_fee|insufficient fee)[.!]?$/i.test(message)) return feeMessage;
+  if (/^(?:user (?:declined|rejected)(?: the request)?|transaction (?:was )?cancelled)[.!]?$/i.test(message)) {
+    return "Transaction was cancelled.";
+  }
+  if (/^(?:please )?connect (?:your )?freighter(?: wallet)?(?: before calling contract| and try again)?[.!]?$/i.test(message)) {
     return "Please connect your Freighter wallet and try again.";
   }
-
-  // ── Fee errors ────────────────────────────────────────────────────────────
-  if (lower.includes("tx_insufficient_fee") || lower.includes("insufficient fee")) {
-    return "Transaction fee is too low. Please try again — the fee will be adjusted automatically.";
-  }
-
-  // ── Retry exhaustion / circuit breaker (FE-186) ───────────────────────────
-  if (/failed after \d+ attempts/.test(lower)) {
+  if (/failed after \d+ attempts(?:[.:]|$)/i.test(message)) {
     return "The network request failed after several retries. Please wait a moment and try again.";
   }
-  if (lower.includes("circuit breaker")) {
+  if (/^(?:contract call )?circuit breaker (?:is )?(?:open|tripped)(?:[.:]|$)/i.test(message)) {
     return "Too many RPC failures — contract calls are paused briefly. Please wait and retry.";
   }
-
-  // ── Network / timeout errors ──────────────────────────────────────────────
-  if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("504") || lower.includes("gateway") || lower.includes("abort")) {
-    return "The transaction timed out. Please check your network connection and try again.";
+  if (/^(?:(?:the )?(?:transaction|request|rpc call) )?(?:timed out|timeout|gateway timeout)(?:[.:]|$| after\b)/i.test(message)) {
+    return timeoutMessage;
   }
-  if (lower.includes("econnrefused") || lower.includes("network") || lower.includes("fetch")) {
-    return "Network error. Please check your connection and try again.";
+  if (/^(?:network error|failed to fetch|fetch failed|load failed|(?:connect )?econnrefused)(?:[.:]|$)/i.test(message)) {
+    return networkMessage;
   }
 
-  // ── Fallback: return the original message but trim XDR noise ─────────────
-  // Strip raw XDR blobs and long hex strings to keep messages readable.
-  const trimmed = raw.replace(/[A-Za-z0-9+/]{60,}={0,2}/g, "[data]").slice(0, 200);
-  return trimmed || "Transaction failed. Please try again.";
+  return message.replace(/[A-Za-z0-9+/]{60,}={0,2}/g, "[data]").slice(0, 200) ||
+    "Transaction failed. Please try again.";
 }
 // ─────────────────────────────────────────────────────────────────────────────

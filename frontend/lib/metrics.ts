@@ -166,7 +166,7 @@ const pageViews = counter(
 
 const contractTx = counter(
   "stellarwork_contract_tx_total",
-  "Soroban contract invocations by method and outcome.",
+  "Soroban contract calls by method, call type and outcome.",
 );
 
 const contractTxDuration = histogram(
@@ -297,8 +297,10 @@ export function recordContractTx(
   outcome: TxOutcome,
   network: string,
   durationMs?: number,
+  callType: "read" | "write" = "write",
 ) {
   const labels = {
+    call_type: callType,
     method: sanitizeLabel(method),
     network: sanitizeLabel(network),
   };

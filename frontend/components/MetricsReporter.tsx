@@ -62,7 +62,7 @@ export default function MetricsReporter() {
 
     // Read any already-buffered resource entries (covers fonts fetched before
     // this component mounted, which is the common case with preload).
-    for (const entry of performance.getEntriesByType("resource") as PerformanceResourceTiming[]) {
+    for (const entry of (performance.getEntriesByType?.("resource") ?? []) as PerformanceResourceTiming[]) {
       reportFontEntry(entry);
     }
 
@@ -90,12 +90,11 @@ export default function MetricsReporter() {
 
   // ── Core Web Vitals ───────────────────────────────────────────────────────
   useEffect(() => {
-    if (typeof PerformanceObserver === "undefined") return;
-
     const path = pathname;
     const observers: PerformanceObserver[] = [];
 
     const observe = (type: string, callback: (list: PerformanceObserverEntryList) => void) => {
+      if (typeof PerformanceObserver === "undefined") return;
       try {
         const observer = new PerformanceObserver(callback);
         observer.observe({ type, buffered: true });
@@ -106,7 +105,7 @@ export default function MetricsReporter() {
     };
 
     // TTFB from the navigation entry.
-    const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    const [navigation] = (performance.getEntriesByType?.("navigation") ?? []) as PerformanceNavigationTiming[];
     if (navigation) {
       reportSample({ type: "web_vital", metric: "ttfb", value: navigation.responseStart, path });
     }
@@ -153,14 +152,16 @@ export default function MetricsReporter() {
       flushMetrics();
     };
 
-    // "hidden" is the only reliable end-of-session signal on mobile.
+    // visibilitychange is primary; pagehide also handles bfcache navigation.
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") finalize();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", finalize);
 
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", finalize);
       for (const observer of observers) observer.disconnect();
       finalize();
     };
